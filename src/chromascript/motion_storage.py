@@ -47,6 +47,14 @@ def estimate_storage(
             bits = Fraction(330_000_000 * 1001 * pixels, 30000 * 1920 * 1080)
             video = math.ceil(bits * count / 8)
             video_planning_bps = math.ceil(bits * Fraction(settings.fps.numerator, settings.fps.denominator))
+        elif prores and output.video_encoder == "hardware":
+            # The Apple engine has its own rate control (measured: ~1.7x prores_ks on
+            # synthetic content), so the prores_ks macroblock table does not apply.
+            # Use Apple's nominal ProRes 422 HQ 220 Mb/s at 1080p29.97, scaled per
+            # pixel like 4444 above: a planning value, not a size guarantee.
+            bits = Fraction(220_000_000 * 1001 * pixels, 30000 * 1920 * 1080)
+            video = math.ceil(bits * count / 8)
+            video_planning_bps = math.ceil(bits * Fraction(settings.fps.numerator, settings.fps.denominator))
         elif prores:
             bits = Fraction(prores_hq_frame_bits(settings.width, settings.height))
             video = math.ceil(bits * count / 8)

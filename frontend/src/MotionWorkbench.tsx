@@ -875,6 +875,19 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     setReviewTarget(null);
     setStatus("当前修订的源码审核记录已保存。");
   }
+  // ProRes 422 HQ encoder choice. Discovery has already run the device check;
+  // submission re-verifies the frozen size/rate and never falls back.
+  const proresEncoders = outputOptions?.videos.find(
+    (item) => item.value === output.video,
+  )?.encoders;
+  const proresEncoder =
+    output.video_encoder === "hardware" ? "hardware" : "software";
+  const proresEngine = proresEncoders?.find(
+    (item) => item.value === "hardware",
+  );
+  const proresEncoderUnavailable =
+    !!proresEncoders &&
+    !proresEncoders.find((item) => item.value === proresEncoder)?.available;
   return (
     <>
       <div
@@ -1361,10 +1374,23 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                           setOutput((old) => ({
                             ...old,
                             video,
-                            ...(outputOptions?.video_encoders &&
-                            video.startsWith("prores-")
-                              ? { video_encoder: "auto" as const }
-                              : {}),
+                            ...(!outputOptions?.video_encoders
+                              ? {}
+                              : video.startsWith("prores-hq-")
+                                ? {
+                                    // Explicit choice: keep hardware only while
+                                    // moving between HQ transfers; otherwise
+                                    // start from the historical prores_ks.
+                                    video_encoder:
+                                      old.video.startsWith("prores-hq-") &&
+                                      old.video_encoder === "hardware"
+                                        ? ("hardware" as const)
+                                        : ("software" as const),
+                                  }
+                                : video.startsWith("prores-") ||
+                                    old.video.startsWith("prores-")
+                                  ? { video_encoder: "auto" as const }
+                                  : {}),
                           }));
                         }}
                       >
@@ -1388,6 +1414,44 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                           ))}
                       </select>
                     </Field>
+                    {proresEncoders && (
+                      <Field
+                        label="ProRes 编码器"
+                        id="motion-prores-encoder"
+                        invalid={proresEncoderUnavailable}
+                        hint={
+                          proresEngine?.available
+                            ? "已检测到本机 Apple ProRes 硬件引擎：10-bit 码值、色彩标签与 HLG 超白均已解码验证。提交时再按当前尺寸与帧率验证；硬件编码 CPU 占用低，文件通常比软件编码大。"
+                            : `未检测到可用的 ProRes 硬件引擎：${proresEngine?.reason || "检测未完成"}。可使用 prores_ks 软件编码。`
+                        }
+                      >
+                        <select
+                          id="motion-prores-encoder"
+                          aria-describedby="motion-prores-encoder-help"
+                          value={proresEncoder}
+                          disabled={!!pending}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value as
+                              "software" | "hardware";
+                            setOutput((old) => ({
+                              ...old,
+                              video_encoder: value,
+                            }));
+                          }}
+                        >
+                          {proresEncoders.map((item) => (
+                            <option
+                              key={item.value}
+                              value={item.value}
+                              disabled={!item.available}
+                            >
+                              {item.label}
+                              {!item.available ? " · 不可用" : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                    )}
                     {output.video !== "none" &&
                       outputOptions?.video_encoders && (
                         <details
@@ -1490,7 +1554,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                           )}
                           {output.video.startsWith("prores-") && (
                             <p className="muted">
-                              ProRes 使用所选格式的专用编码与精度验证。
+                              {output.video.startsWith("prores-hq-")
+                                ? "ProRes 422 HQ 的软件或硬件编码在上方“ProRes 编码器”中选择；两者使用相同的格式与精度验证。"
+                                : "ProRes 使用所选格式的专用编码与精度验证。"}
                             </p>
                           )}
                         </details>
@@ -1555,6 +1621,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                     !outputOptions?.videos.find(
                       (item) => item.value === output.video,
                     )?.available ||
+                    proresEncoderUnavailable ||
                     (output.video !== "none" &&
                       !!valid.spec &&
                       (valid.spec.width % 2 !== 0 ||
@@ -1570,12 +1637,14 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                     ? "请先保存当前动画。"
                     : !caps?.render_available
                       ? "本地导出需要 Chrome、FFmpeg 和动画依赖。"
-                      : output.video !== "none" &&
-                          valid.spec &&
-                          (valid.spec.width % 2 !== 0 ||
-                            valid.spec.height % 2 !== 0)
-                        ? "视频要求偶数尺寸；浮点场景可选择仅导出 EXR。"
-                        : "后台渲染使用已保存版本，可继续编辑。"}
+                      : proresEncoderUnavailable
+                        ? "所选 ProRes 编码器在本机不可用，请改选另一种编码。"
+                        : output.video !== "none" &&
+                            valid.spec &&
+                            (valid.spec.width % 2 !== 0 ||
+                              valid.spec.height % 2 !== 0)
+                          ? "视频要求偶数尺寸；浮点场景可选择仅导出 EXR。"
+                          : "后台渲染使用已保存版本，可继续编辑。"}
                 </span>
               </div>
             </section>

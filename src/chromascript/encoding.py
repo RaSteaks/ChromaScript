@@ -256,10 +256,14 @@ def command(preset: DeliveryPreset, settings: RenderSettings, destination: Path,
     alpha = preset.alpha
     chroma_location = _hdr_chroma_location(preset)
     floating = _hlg_float_input(preset)
+    # The ProRes 422 HQ hardware choice: Apple's engine accepts only packed P210,
+    # not planar yuv422p10le. Packing is a lossless move of the same 10-bit codes.
+    prores_engine = preset.codec == "prores_videotoolbox" and preset.profile == "3"
     if video_input is not None:
         # GPU pixels already have the output curve, matrix, range and sampling.
         # Only repack planes for the encoder; never apply zscale/OCIO again.
-        video_filter = f"format={pixel}"
+        # GPU P210 reaches the ProRes engine directly instead of a planar round trip.
+        video_filter = f"format={video_input if prores_engine else pixel}"
     elif rgb:
         video_filter = f"format={pixel}"
     else:
@@ -322,8 +326,16 @@ def command(preset: DeliveryPreset, settings: RenderSettings, destination: Path,
     ]
     if preset.profile is not None:
         args += ["-profile:v", preset.profile]
-    if preset.codec == "prores_videotoolbox":
-        # Apple software encoding is allowed; never substitute the 10-bit KS path.
+    if prores_engine:
+        # The user explicitly chose the device's ProRes engine: require a hardware
+        # session (no silent Apple software encoder). Frames carry colour tags via
+        # setparams; untagged input would be silently converted by VideoToolbox.
+        args += ["-allow_sw", "0"]
+        if video_input is None:
+            args[args.index("-vf") + 1] += ",format=p210le"
+        pixel = "p210le"
+    elif preset.codec == "prores_videotoolbox":
+        # 4444: Apple software encoding is allowed; never substitute the 10-bit KS path.
         args += ["-allow_sw", "1"]
     if preset.codec in {"libx264", "libx265"}:
         args += [
@@ -828,7 +840,8 @@ def check_probe(
         "encoder_input_precision": info["encoder_transport"]["pixel_format"] if info.get("encoder_transport")
         else "32-bit float RGB" if _hlg_float_input(preset) else "16-bit RGB",
         "hlg_extended_range": _hlg_float_input(preset),
-        "codec_input_precision": "16-bit YCbCr / P416" if preset.codec == "prores_videotoolbox" else f"{preset.bit_depth}-bit",
+        # 4444 feeds P416 words; the HQ engine path feeds 10-bit P210 like prores_ks input.
+        "codec_input_precision": "16-bit YCbCr / P416" if preset.codec == "prores_videotoolbox" and preset.profile == "4" else f"{preset.bit_depth}-bit",
         "decoded_storage_precision": f"{actual_depth}-bit",
         "range_signaling": "codec convention" if implicit_range else "explicit",
         "effective_range": expected_range,
@@ -853,7 +866,7 @@ def check_probe(
 PROFILE_NAMES = {
     "h264_videotoolbox": {"baseline": "Constrained Baseline", "main": "Main", "high": "High"},
     "hevc_videotoolbox": {"main": "Main", "main10": "Main 10"},
-    "prores_videotoolbox": {"4": "4444"},
+    "prores_videotoolbox": {"3": "HQ", "4": "4444"},
     "prores_ks": {
         alias: decoded
         for i, (name, decoded) in enumerate(

@@ -173,7 +173,7 @@ HLG 实现先取得 PQ 视图结果，再经显示参考空间 CIE XYZ D65 转�
 | **EXR 母版** | ACEScg 16 / 32-bit，ZIP 压缩 |
 | **视频** | HEVC Main10、H.264、Apple ProRes 422 HQ、ProRes 4444 ACEScct 12-bit 中间片 |
 | **仅视频** | 逐帧直接送入编码器，不写 EXR |
-| **硬件编码** | 提交时实测 VideoToolbox，自动模式失败则冻结为软件方案 |
+| **硬件编码** | 提交时实测 VideoToolbox，自动模式失败则冻结为软件方案；ProRes 422 HQ 可显式选择软件（prores_ks）或本机 ProRes 硬件引擎，导出页面提前检测，不自动回退 |
 | **并行渲染** | 浮点动画可选 1 / 2 / 4 路并发（`output.render_workers`） |
 | **磁盘预估** | `estimate_motion_render` 估算成品体积与峰值占用 |
 | **导出目录** | 任意可写目录或外部硬盘，已有文件不覆盖 |

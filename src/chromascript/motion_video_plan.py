@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 from fractions import Fraction
+from pathlib import Path
 from typing import Any, Literal
 
 from .encoding import available_encoders
 from .errors import ChromaError
 from .models import DeliveryPreset, Model, MotionRenderSettings
 from .motion import MotionEngine, MotionOutput, motion_video_preset
+from .prores import hq_hardware_preset, prores_hq_capability, prores_hq_raster_probe
 from .video_hardware import hardware_probe
 from .video_transport import VideoPixelFormat
 
@@ -33,7 +35,8 @@ def video_bitrate(settings: MotionRenderSettings, quality: str) -> int:
 
 
 def resolve_video_execution(engine: MotionEngine, output: MotionOutput,
-                            settings: MotionRenderSettings) -> VideoExecution | None:
+                            settings: MotionRenderSettings,
+                            root: Path | None = None) -> VideoExecution | None:
     if output.video == "none":
         return None
     preset = motion_video_preset(output.video)
@@ -44,6 +47,27 @@ def resolve_video_execution(engine: MotionEngine, output: MotionOutput,
                         "p210le" if output.video.startswith("prores-hq-") else
                         "nv12" if output.video == "srgb" else "p010le")
     plan = VideoExecution(processing="gpu" if gpu else "reference", pixel_format=pixel_format, preset=preset)
+    if output.video.startswith("prores-hq-"):
+        # ProRes 422 HQ is an explicit choice: auto/software keep prores_ks (the
+        # historical behaviour), hardware requires the device's Apple ProRes engine.
+        # There is no automatic fallback in either direction.
+        if output.video_encoder != "hardware":
+            return plan
+        if root is None:
+            raise ChromaError("video_hardware", "硬件 ProRes 检测需要工作区能力记录目录。")
+        hardware = hq_hardware_preset(preset)
+        device = prores_hq_capability(root)
+        if not device["available"]:
+            raise ChromaError("video_hardware", device["reason"] or "本机 ProRes 硬件引擎未通过验证。")
+        # Device evidence comes from a small raster; the engine may still reject the
+        # frozen size/rate, so verify that exact combination before queueing.
+        raster = prores_hq_raster_probe(hardware, settings)
+        if not raster["available"]:
+            raise ChromaError("video_hardware", raster["reason"])
+        plan.preset = hardware
+        plan.hardware = True
+        plan.capability = {"device": device, "raster": raster}
+        return plan
     if preset.codec not in {"libx264", "libx265"}:
         if output.video_encoder == "hardware":
             raise ChromaError("motion_output", "此格式使用专用编码路径，请选择自动编码。")

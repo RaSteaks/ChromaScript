@@ -35,7 +35,7 @@ from .motion_sources import source_hash, validate_sources
 from .motion_timing import MotionTiming, motion_time_plan
 from .operations import operation
 from .presets import builtins
-from .prores import intermediate_preset, prores_capability
+from .prores import intermediate_preset, prores_capability, prores_hq_capability
 from .store import Store, canonical, identifier, now
 from .subtitles import freeze_subtitles
 
@@ -60,7 +60,7 @@ class MotionOutput(MotionTiming):
     # Independent frame producers; the final video keeps one ordered encoder.
     render_workers: Literal[1, 2, 4] = Field(default=1, description="Independent float frame producers; 1, 2 or 4. Frames retain absolute time and feed one ordered video encoder. React SDR supports 1 only.")
     video_processing: Literal["auto", "reference"] = Field(default="auto", description="Auto uses GPU video processing for float video-only output; reference preserves CPU processing. EXR masters remain unchanged.")
-    video_encoder: Literal["auto", "software", "hardware"] = Field(default="auto", description="Auto uses measured VideoToolbox H.264/HEVC where available; software retains x264/x265; hardware requires a passing native probe.")
+    video_encoder: Literal["auto", "software", "hardware"] = Field(default="auto", description="H.264/HEVC: auto uses measured VideoToolbox where available, software retains x264/x265, hardware requires a passing native probe. ProRes 422 HQ: auto/software use prores_ks; hardware requires the device's Apple ProRes engine (checked by get_motion_delivery_options, re-verified at the frozen raster on submit), never a fallback.")
     video_quality: Literal["quality", "balanced", "speed"] = "quality"
 
     @field_validator("render_scale", mode="before")
@@ -583,6 +583,10 @@ class MotionOperations:
             ]
         # The menu comes from the same registry exposed to HTTP, CLI and MCP.
         # Encoder presence enables selection; only a decoded file verifies delivery.
+        # The HQ hardware choice is detected here, before the user submits: a
+        # hardware-only session plus decoded precision/tag/super-white checks.
+        engine_check = (prores_hq_capability(self.store.root) if "prores_videotoolbox" in encoders else
+                        {"available": False, "reason": "本机 FFmpeg 缺少 Apple VideoToolbox ProRes 编码器。"})
         for transfer in (["srgb", "pq", "hlg"] if floating else ["srgb"]):
             value = f"prores-hq-{transfer}"
             preset = motion_video_preset(value)
@@ -590,12 +594,21 @@ class MotionOperations:
             if not floating:
                 # A wider codec stores the screenshot without an ACES display view.
                 encoding = {**encoding, "output_transform": None, "source": "browser sRGB"}
+            software = preset.codec in encoders
             choices.append({
                 "value": value,
                 "label": f"Apple ProRes 422 HQ · MOV · {'sRGB' if transfer == 'srgb' else transfer.upper() + ' · 1000 nits'}",
-                "available": preset.codec in encoders,
-                "reason": "" if preset.codec in encoders else "本机缺少 prores_ks 编码器",
+                "available": software or engine_check["available"],
+                "reason": "" if software or engine_check["available"] else "本机缺少 prores_ks 编码器",
                 "color_encoding": encoding,
+                # Same HQ contract either way; video_encoder selects which encoder runs.
+                "encoders": [
+                    {"value": "software", "label": "软件编码 · prores_ks", "available": software,
+                     "reason": "" if software else "本机缺少 prores_ks 编码器"},
+                    {"value": "hardware", "label": "硬件编码 · Apple ProRes 引擎",
+                     "available": engine_check["available"], "reason": engine_check["reason"],
+                     "verification": engine_check},
+                ],
             })
         if floating:
             capability = (prores_capability(self.store.root) if "prores_videotoolbox" in encoders else
@@ -1008,6 +1021,9 @@ class MotionOperations:
                     "motion_dimensions", "动画视频交付要求偶数宽高；EXR 可使用奇数尺寸。"
                 )
             encoder = motion_video_preset(output.video).codec
+            if output.video.startswith("prores-hq-") and output.video_encoder == "hardware":
+                # Engine capability itself is verified by resolve_video_execution below.
+                encoder = "prores_videotoolbox"
             if encoder not in available_encoders():
                 raise ChromaError("motion_encoder", f"本机 FFmpeg 缺少 {encoder}。")
         destination = resolve_export_directory(
@@ -1066,7 +1082,7 @@ class MotionOperations:
         else:
             from .motion_video_plan import resolve_video_execution
 
-            video_plan = resolve_video_execution(spec.engine, output, settings)
+            video_plan = resolve_video_execution(spec.engine, output, settings, self.store.root)
             video_execution = video_plan.model_dump() if video_plan is not None else None
         snapshot = {
             "engine": spec.engine,

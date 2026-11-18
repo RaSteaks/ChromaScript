@@ -173,7 +173,7 @@ Each submission freezes the source, audio track, color configuration and rationa
 | **EXR master** | ACEScg, 16 / 32-bit, ZIP compression |
 | **Video** | HEVC Main10, H.264, Apple ProRes 422 HQ, and a ProRes 4444 ACEScct 12-bit grading intermediate |
 | **Video only** | Frames go straight into the encoder; no EXR is written |
-| **Hardware encoding** | VideoToolbox is tested at submission; auto mode freezes a software plan if it fails |
+| **Hardware encoding** | VideoToolbox is tested at submission; auto mode freezes a software plan if it fails. ProRes 422 HQ offers an explicit choice of software (prores_ks) or the device's ProRes engine, detected on the export page, with no automatic fallback |
 | **Parallel rendering** | Float animation can use 1 / 2 / 4 workers (`output.render_workers`) |
 | **Disk estimate** | `estimate_motion_render` estimates deliverable size and peak disk use |
 | **Export directory** | Any writable directory or external drive; existing files are never overwritten |

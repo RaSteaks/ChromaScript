@@ -35,7 +35,7 @@ from .motion_render import iter_float_frames
 from .motion_storage import estimate_storage
 from .motion_timing import motion_time_plan
 from .operations import operation
-from .prores import prores_capability, prores_identity
+from .prores import hq_hardware_preset, prores_capability, prores_hq_capability, prores_identity
 from .store import Store, canonical, identifier, now
 
 
@@ -271,6 +271,10 @@ def _run_sample(store: Store, estimate_id: str, task: SamplingTask) -> None:
         if output.master_bit_depth:
             measured["master_bytes"] = []
         preset = motion_video_preset(output.video) if output.video.startswith("prores-") else None
+        if preset is not None and output.video.startswith("prores-hq-") and output.video_encoder == "hardware":
+            # Sample with the encoder the delivery will use: the Apple engine has
+            # its own rate control, so prores_ks sizes would misstate storage.
+            preset = hq_hardware_preset(preset)
 
         def frames() -> Any:
             with closing(iter_float_frames(
@@ -363,6 +367,10 @@ class MotionSamplingOperations:
             raise ChromaError("idempotency_key", "提供 1–200 字符的请求标识。")
         if output.video == "prores-4444-acescct" and not prores_capability(self.store.root)["available"]:
             raise ChromaError("motion_encoder", "本机未通过 12-bit ProRes 4444 验证。")
+        if output.video.startswith("prores-hq-") and output.video_encoder == "hardware":
+            engine = prores_hq_capability(self.store.root)
+            if not engine["available"]:
+                raise ChromaError("video_hardware", engine["reason"] or "本机 ProRes 硬件引擎未通过验证。")
         required = spec.width * spec.height * ((136 if output.temporal_samples > 1 else 96) * output.render_scale**2 + 96)
         if required > psutil.virtual_memory().available * 0.7:
             raise ChromaError("motion_memory", "当前内存不足以按正式规格采样。")

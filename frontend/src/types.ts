@@ -335,5 +335,14 @@ export type MotionDeliveryOptions = {
     label: string;
     available: boolean;
     reason?: string;
+    // ProRes 422 HQ only: prores_ks or the device's Apple ProRes engine. The
+    // hardware entry carries the decoded detection evidence from discovery.
+    encoders?: {
+      value: "software" | "hardware";
+      label: string;
+      available: boolean;
+      reason?: string;
+      verification?: Record<string, unknown>;
+    }[];
   }[];
 };
