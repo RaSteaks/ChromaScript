@@ -113,6 +113,71 @@ for (const mode of ["frames", "video"]) {
   });
 }
 
+test("a restored WebGL context redraws the held pose for video and float capture", async ({
+  page,
+}) => {
+  const { html } = await compileFloatDocument(
+    {
+      ...request,
+      time_plan: {
+        source_frames: request.spec.frames,
+        source_fps: request.spec.fps,
+        frames: 2,
+        fps: { numerator: 60, denominator: 1 },
+        temporal_samples: 1,
+        shutter_angle: 180,
+      },
+    },
+    "video",
+  );
+  await loadFloatDocument(
+    {
+      goto: ({ url, timeout }) => page.goto(url, { timeout }),
+      evaluate: (...args) => page.evaluate(...args),
+    },
+    html,
+  );
+  const captures = await page.evaluate(async () => {
+    const bridge = window.__chromaFloat;
+    const canvas = document.querySelector("canvas");
+    const extension = canvas
+      .getContext("webgl2")
+      .getExtension("WEBGL_lose_context");
+    if (!extension)
+      throw new Error("WebGL context loss testing is unavailable");
+    const pixel = (frame) => {
+      bridge.capture(frame);
+      const bytes = Uint8Array.from(atob(bridge.readChunk(0, 16)), (c) =>
+        c.charCodeAt(0),
+      );
+      return Array.from(new Float32Array(bytes.buffer));
+    };
+    const raw = pixel(0);
+    const video = await bridge.captureVideo(0, 0, false);
+    await new Promise((restored) => {
+      canvas.addEventListener("webglcontextrestored", restored, { once: true });
+      // Let Three.js finish handling loss before requesting restoration.
+      canvas.addEventListener(
+        "webglcontextlost",
+        () => setTimeout(() => extension.restoreContext(), 0),
+        { once: true },
+      );
+      extension.loseContext();
+    });
+    // GPU video must be the first consumer after restore: a float readback
+    // alone could satisfy a held frame from the CPU's pre-loss pixels.
+    const held = await bridge.captureVideo(1, 1, false);
+    return {
+      raw,
+      restoredRaw: pixel(1),
+      sameVideo: held.pixels === video.pixels,
+    };
+  });
+  expect(captures.raw).toEqual([0.25, 0.5, 2, 1]);
+  expect(captures.restoredRaw).toEqual(captures.raw);
+  expect(captures.sameVideo).toBe(true);
+});
+
 test("document loading preserves scene initialization errors", async ({
   page,
 }) => {

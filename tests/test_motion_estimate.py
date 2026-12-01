@@ -18,7 +18,7 @@ from chromascript.cli import app
 from chromascript.errors import ChromaError
 from chromascript.mcp_server import create_mcp
 from chromascript.models import MotionRate, MotionRenderSettings
-from chromascript.motion import MotionOutput
+from chromascript.motion import MotionOutput, MotionSpec, motion_environment
 from chromascript.operations import execute
 from chromascript.service import Service
 
@@ -84,6 +84,34 @@ def test_rational_audio_and_video_budget(tmp_path):
         service.estimate_motion_render(settings, output=MotionOutput(master_bit_depth=None))
 
 
+def test_single_pose_sdr_submission_fits_two_4k_pngs(tmp_path, monkeypatch):
+    service = Service(tmp_path / "workspace")
+    pid = service.create_project("held exposure")["project"]["id"]
+    spec = MotionSpec(
+        engine="remotion-sdr-v1", code="export default function Scene(){return null;}",
+        width=3840, height=2160, frames=1, fps=MotionRate(numerator=24),
+    )
+    scene = service.create_motion_scene(pid, spec=spec)
+    output = MotionOutput(master_bit_depth=None, video="srgb", video_encoder="software",
+                          render_scale=1, temporal_samples=16)
+    # Exercise the submission gate under known resource limits without rendering.
+    monkeypatch.setattr(
+        "chromascript.motion_storage.shutil.disk_usage", lambda _: SimpleNamespace(free=200 * 1024**2)
+    )
+    monkeypatch.setattr(
+        "chromascript.motion.psutil.virtual_memory", lambda: SimpleNamespace(available=8 * 1024**3)
+    )
+    env = {**motion_environment(), "render_available": True}
+    monkeypatch.setattr("chromascript.motion.motion_environment", lambda: env)
+    estimate = service.estimate_motion_render(spec.settings(), spec.engine, output, project_id=pid)
+    assert estimate["intermediate_budget_bytes"] == 2 * 3840 * 2160 * 4
+    assert estimate["destination_required_bytes"] == (
+        estimate["intermediate_budget_bytes"] + estimate["workspace_required_bytes"]
+    )
+    job = service.submit_motion_render(scene["record"]["id"], scene["revision_id"], "one-pose", output=output)["job"]
+    assert job["status"] == "queued"
+
+
 def test_separate_volumes_and_submission_use_identical_budget(tmp_path, monkeypatch):
     service = Service(tmp_path / "workspace")
     target = tmp_path / "external"
@@ -113,8 +141,6 @@ def test_separate_volumes_and_submission_use_identical_budget(tmp_path, monkeypa
     monkeypatch.setattr("chromascript.motion.motion_identity", lambda: {"test": True})
     pid = service.create_project("budget")["project"]["id"]
     saved = service.create_motion_scene(pid)
-    from chromascript.motion import MotionSpec
-
     spec = MotionSpec.model_validate(saved["scene"])
     estimate = service.estimate_motion_render(
         spec.settings(), export_directory=str(target), project_id=pid

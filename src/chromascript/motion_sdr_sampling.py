@@ -2,6 +2,7 @@
 
 import json
 import sys
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -10,7 +11,7 @@ from PIL import Image
 
 def combine_sdr_samples(paths: list[Path], destination: Path) -> None:
     total: np.ndarray | None = None
-    for path in paths:
+    for path, occurrences in groupby(paths):
         with Image.open(path) as image:
             rgba = np.asarray(image.convert("RGBA"), dtype=np.float32) / np.float32(255)
         rgb = rgba[..., :3]
@@ -18,9 +19,13 @@ def combine_sdr_samples(paths: list[Path], destination: Path) -> None:
         # Screenshot RGB is straight sRGB. Integrate associated light/coverage;
         # alpha is never transfer-encoded and hidden RGB cannot leak into edges.
         rgba[..., :3] = linear * rgba[..., 3:4]
+        repeats = len(list(occurrences))
         if total is None:
-            total = rgba
-        else:
+            # Repeated shutter positions share one decoded PNG. Keep that source
+            # separate while adding each contribution in the original float32 order.
+            total = rgba.copy() if repeats > 1 else rgba
+            repeats -= 1
+        for _ in range(repeats):
             total += rgba
     if total is None:
         raise ValueError("Temporal sample list is empty")

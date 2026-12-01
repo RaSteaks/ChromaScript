@@ -10,7 +10,7 @@ from typing import Any
 
 from .audio import audio_sample_window, read_timeline
 from .models import MotionRenderSettings
-from .motion_timing import motion_time_plan
+from .motion_timing import MotionTimePlan, motion_time_plan
 from .store import Store, canonical, now
 
 
@@ -86,25 +86,19 @@ def estimate_storage(
                 embedded_audio = math.ceil(128_000 * duration / 8)
                 unknown.append("视频内 AAC 音轨按 128 kb/s 默认目标估算，尚未实测")
     video += embedded_audio
-    # Float transport is one supersampled frame per producer. SDR retains its
-    # screenshot sequence, whose compressed size is unknown without sampling.
-    gpu_video = floating and output.master_bit_depth is None and output.video_processing == "auto"
-    intermediate = (0 if gpu_video else pixels * 16 * output.render_scale**2 * min(output.render_workers, count)) if floating else pixels * 4 * output.render_scale**2 * count
-    if not floating and output.temporal_samples > 1:
-        # Retained output PNGs coexist with one disposable sample batch until
-        # its merge finishes. Match the runtime's actual batch/tail sizes.
-        batch = max(1, min(64, time_plan.source_frames) // output.temporal_samples)
-        tail = count % batch or batch
-        extra = max(tail * output.temporal_samples,
-                    batch * output.temporal_samples - tail if count > tail else 0)
-        intermediate += pixels * 4 * output.render_scale**2 * extra
     auxiliary = measured.get("source_metadata_bytes", 0)
     final = master + video + audio_bytes + auxiliary
-    # Float EXR and video now stream together: account for their simultaneous
-    # files plus bounded raw transports. Shared CPU/GPU buffers are not disk files.
-    render_peak = master + audio_bytes + auxiliary + intermediate
-    encode_peak = final + (intermediate if not master_frame else 0)
-    peak = final + intermediate if floating else max(render_peak, encode_peak)
+    if floating:
+        # EXR and video stream together with one raw transport per float producer.
+        gpu_video = output.master_bit_depth is None and output.video_processing == "auto"
+        intermediate = 0 if gpu_video else pixels * 16 * output.render_scale**2 * min(output.render_workers, count)
+        peak = final + intermediate
+    else:
+        # PNG size is nominal. Shutter captures coexist with the outputs of their
+        # batch, but only the published frame sequence remains during encoding.
+        png_bytes = pixels * 4 * output.render_scale**2
+        intermediate = png_bytes * _sdr_peak_png_count(time_plan)
+        peak = max(audio_bytes + auxiliary + intermediate, final + png_bytes * count)
     same_volume = volume.stat().st_dev == store.root.stat().st_dev
     workspace_required = len(canonical({
         "settings": settings.model_dump(), "output": output.model_dump(), "measurements": measured,
@@ -136,3 +130,45 @@ def estimate_storage(
             *unknown,
         ],
     }
+
+
+def _sdr_peak_png_count(plan: MotionTimePlan) -> int:
+    samples = plan.temporal_samples
+    if samples == 1:
+        # Captures are moved into the output sequence as the fast holds are published.
+        return plan.frames
+    batch_size = max(1, min(64, plan.source_frames) // samples)
+    # A frame spans 360 degrees. The extra factor of two puts the midpoint
+    # of each shutter interval on an integer tick before rate conversion.
+    ticks_per_frame = 720 * samples
+    rate_numerator = plan.source_fps.numerator * plan.fps.denominator
+    denominator = plan.source_fps.denominator * plan.fps.numerator * ticks_per_frame
+    last_frame = plan.source_frames - 1
+    last_tick = last_frame * denominator
+    shutter_offsets = [step * plan.shutter_angle for step in range(1 - samples, samples, 2)]
+
+    def source_time(tick: int) -> float:
+        # Match frameSamples in time-sampling.mjs: clamp rational positions first,
+        # then use the same double-precision time as the renderer's screenshot key.
+        numerator = tick * rate_numerator
+        if numerator <= 0:
+            return 0.0
+        if numerator >= last_tick:
+            return last_frame
+        return float(numerator) / float(denominator)
+
+    peak = plan.frames
+    last_batch_start = ((plan.frames - 1) // batch_size) * batch_size
+    for start in range(last_batch_start, -1, -batch_size):
+        end = min(start + batch_size, plan.frames)
+        # Earlier batches retain fewer output PNGs and have at most this many
+        # shutter positions. Only a bounded suffix can exceed the peak so far.
+        if end + batch_size * samples <= peak:
+            break
+        captures = {
+            source_time(frame * ticks_per_frame + offset)
+            for frame in range(start, end)
+            for offset in shutter_offsets
+        }
+        peak = max(peak, end + len(captures))
+    return peak

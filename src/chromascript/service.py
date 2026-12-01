@@ -53,7 +53,7 @@ from .music import music_environment
 from .operations import catalogue, operation
 from .presets import FRAME_RATES, RESOLUTIONS, builtins
 from .preview import LivePreviewRequest, preview_image
-from .project_storage import ProjectStorageOperations
+from .project_storage import ProjectStorageOperations, workspace_guard
 from .speech import public_configuration
 from .store import Store, canonical, identifier, now
 from .subtitles import (
@@ -80,7 +80,10 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
         # Analysis is an independent cloud lane and always retains ZDR routing.
         self.media_analysis_lock = threading.Lock()
         self.store = Store(root)
-        recover_samples(self.store)
+        # Startup recovery can write estimate records. Acquire the same lease as
+        # requests here so the first transient preview leaves no new workspace file.
+        with workspace_guard(self.store.root):
+            recover_samples(self.store)
         self.export_roots = [self.store.root, *[p.resolve() for p in export_roots or []]]
         self._renderer: Renderer | None = None
 

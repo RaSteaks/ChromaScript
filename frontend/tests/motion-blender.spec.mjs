@@ -40,20 +40,25 @@ export default async function() {
   return {scene,camera,update({time}) {mixers[0].setTime(time);mixers[1].setTime(0);}};
 }`;
 
+async function loadCharacter(page, kind, timePlan) {
+  const { html } = await compileFloatDocument({
+    spec: { ...fixtures.spec, code, assets: { character: fixtures.assets[kind] } },
+    display: fixtures.display,
+    time_plan: timePlan,
+  }, "frames");
+  await loadFloatDocument({
+    goto: ({ url, timeout }) => page.goto(url, { timeout }),
+    evaluate: (...args) => page.evaluate(...args),
+  }, html);
+  await page.waitForFunction(() => window.__chromaFloat || window.__chromaError);
+  expect(await page.evaluate(() => window.__chromaError)).toBeUndefined();
+}
+
 for (const kind of ["glb", "gltf", "unnamed"]) {
   test(`${kind}: cloned models retain independent animations and deterministic seeks`, async ({ page }, info) => {
-    const { html } = await compileFloatDocument({
-      spec: { ...fixtures.spec, code, assets: { character: fixtures.assets[kind] } },
-      display: fixtures.display,
-    }, "frames");
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
-    await loadFloatDocument({
-      goto: ({ url, timeout }) => page.goto(url, { timeout }),
-      evaluate: (...args) => page.evaluate(...args),
-    }, html);
-    await page.waitForFunction(() => window.__chromaFloat || window.__chromaError);
-    expect(await page.evaluate(() => window.__chromaError)).toBeUndefined();
+    await loadCharacter(page, kind);
     // The real Blender export begins at 1/24 s, so its frame-13 peak is 13/24 s.
     const states = await page.evaluate(() => [0,13,6,0].map(frame => {
       const result = window.__chromaFloat.capture(frame);
@@ -125,6 +130,25 @@ for (const kind of ["glb", "gltf", "unnamed"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("24 fps Blender poses render once per hold and seek back at 60 fps", async ({ page }) => {
+  await loadCharacter(page, "glb", {
+    source_frames: fixtures.spec.frames, source_fps: fixtures.spec.fps,
+    frames: 63, fps: { numerator: 60, denominator: 1 }, temporal_samples: 1, shutter_angle: 180,
+  });
+  const result = await page.evaluate(() => {
+    let draws = 0;
+    window.__blender.scene.onAfterRender = () => { draws++; };
+    const pixels = [0, 2, 33, 34, 1].map(frame => {
+      const capture = window.__chromaFloat.capture(frame);
+      return window.__chromaFloat.readChunk(0, capture.bytes);
+    });
+    // Source poses 0, 0, 13, 13, 0. The last capture follows a backward seek.
+    return { draws, held: pixels[0] === pixels[1] && pixels[2] === pixels[3],
+      moved: pixels[0] !== pixels[2], restored: pixels[0] === pixels[4] };
+  });
+  expect(result).toEqual({ draws: 3, held: true, moved: true, restored: true });
+});
 
 test("Blender rig and shape keys render in the production SDR bundle", async ({ page }, info) => {
   const spec = { ...fixtures.spec, engine:"remotion-sdr-v1", assets:{character:fixtures.assets.glb}, code:`

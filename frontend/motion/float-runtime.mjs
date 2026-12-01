@@ -520,6 +520,16 @@ async function main() {
         { source: { value: null } },
       )
     : null;
+  // Only an export time plan freezes the source. Live previews still redraw on
+  // every seek. Held output frames and clamped shutter samples can share target.
+  let sourceFrameInTarget = null;
+  let needsReadback = true;
+  renderer.domElement.addEventListener("webglcontextrestored", () => {
+    // Three recreates the render target on restore. A held pose must redraw
+    // into its new texture before either GPU video or float readback uses it.
+    sourceFrameInTarget = null;
+    needsReadback = true;
+  });
   function render(frame, display = true) {
     if (!config.timePlan && !Number.isInteger(frame))
       throw new Error("无效动画帧。");
@@ -532,8 +542,16 @@ async function main() {
       renderer.clear();
     }
     for (let index = 0; index < samples.length; index++) {
-      renderSample(samples[index], false);
+      const sourceFrame = samples[index];
+      if (sourceFrame !== sourceFrameInTarget) {
+        // Invalidate before drawing: a failed source update may have cleared target.
+        sourceFrameInTarget = null;
+        needsReadback = true;
+        renderSample(sourceFrame, false);
+        if (config.timePlan) sourceFrameInTarget = sourceFrame;
+      }
       if (temporalMaterial) {
+        // Every exposure sample retains its original weight, including repeated times.
         temporalMaterial.uniforms.previous.value =
           temporalTargets[(index + 1) % 2].texture;
         temporalMaterial.uniforms.weight.value = 1 / (index + 1);
@@ -543,6 +561,8 @@ async function main() {
       }
     }
     if (copyTemporal) {
+      // The integrated exposure replaces the last source sample in target.
+      sourceFrameInTarget = null;
       copyTemporal.uniforms.source.value =
         temporalTargets[(samples.length - 1) % 2].texture;
       renderer.setRenderTarget(target);
@@ -564,11 +584,21 @@ async function main() {
   let captureValues;
   function capture(frame) {
     render(frame, false);
-    captureValues ??= new Float32Array(width * height * 4);
-    renderer.readRenderTargetPixels(target, 0, 0, width, height, captureValues);
-    if (gl.getError() !== gl.NO_ERROR)
-      throw new Error("HDR 浮点像素读取失败。");
-    data = new Uint8Array(captureValues.buffer);
+    if (needsReadback) {
+      captureValues ??= new Float32Array(width * height * 4);
+      renderer.readRenderTargetPixels(
+        target,
+        0,
+        0,
+        width,
+        height,
+        captureValues,
+      );
+      if (gl.getError() !== gl.NO_ERROR)
+        throw new Error("HDR 浮点像素读取失败。");
+      data = new Uint8Array(captureValues.buffer);
+      needsReadback = false;
+    }
     return { width, height, bytes: data.length };
   }
   const bridge = {

@@ -66,6 +66,13 @@ def test_sdr_temporal_average_is_linear_and_alpha_associated(tmp_path):
     combine_sdr_samples([white, hidden], output)
     with Image.open(output) as image:
         assert image.getpixel((0, 0)) == (255, 255, 255, 128)
+    # Held samples share a PNG but each still contributes its exposure weight.
+    combine_sdr_samples([white, white, white, hidden], output)
+    with Image.open(output) as image:
+        assert image.getpixel((0, 0)) == (255, 255, 255, 191)
+    combine_sdr_samples([black, white, white, white], output)
+    with Image.open(output) as image:
+        assert image.getpixel((0, 0)) == (225, 225, 225, 255)
 
 
 def test_output_storage_counts_final_frames_and_bounded_temporal_batch(tmp_path):
@@ -78,6 +85,27 @@ def test_output_storage_counts_final_frames_and_bounded_temporal_batch(tmp_path)
     assert fast["intermediate_budget_bytes"] == 16 * 8 * 4 * 3
     assert sampled["intermediate_budget_bytes"] == 16 * 8 * 4 * 7
     assert fast["video_budget_bytes"] == sampled["video_budget_bytes"]
+    # At this small raster the video dominates. Its encoder coexists with
+    # the three retained PNGs after the temporary shutter captures are released.
+    assert sampled["destination_required_bytes"] == (
+        sampled["workspace_required_bytes"] + sampled["video_budget_bytes"] + 3 * 16 * 8 * 4
+    )
+
+
+@pytest.mark.parametrize(("frames", "source_rate", "output_rate", "samples", "angle", "peak_pngs"), [
+    (2, (24, 1), 25, 4, 1, 6),           # Four distinct near-end samples at output frame 1.
+    (2, (24, 1), 25, 4, 360, 5),         # At 360 degrees two of those samples share the endpoint.
+    (3, (24, 1), 60, 8, 360, 13),       # Batch five peaks before three end holds.
+    (65, (24, 1), 24, 4, 360, 128),     # 64 outputs and 64 captures precede a one-frame tail.
+    (4, (24000, 1001), 30, 4, 180, 8),  # Fractional rate rounds to six output frames.
+])
+def test_sdr_disk_peak_can_precede_the_clamped_tail(tmp_path, frames, source_rate, output_rate, samples, angle, peak_pngs):
+    settings = MotionRenderSettings(width=16, height=8, frames=frames,
+                                    fps={"numerator": source_rate[0], "denominator": source_rate[1]})
+    output = MotionOutput(master_bit_depth=None, video="srgb", render_scale=2, temporal_samples=samples,
+                          shutter_angle=angle, fps={"numerator": output_rate})
+    estimate = Service(tmp_path).estimate_motion_render(settings, "remotion-sdr-v1", output)
+    assert estimate["intermediate_budget_bytes"] == peak_pngs * 16 * 8 * 4 * 2**2
 
 
 SOURCE = '''import * as THREE from "three";
@@ -93,16 +121,21 @@ export default function createScene({fps, frames}) {
 
 
 @pytest.mark.integration
-def test_float_temporal_integration_weights_color_by_coverage(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("fps", "indices", "expected"), [
+    (30, [1], [[2.0390625, 0, 0, .2]]),
+    # At 120 fps the penultimate exposure samples 4.90625, 4.96875, 5, 5;
+    # the final one holds 5 throughout. Seeking back to 0 clamps the other edge.
+    (120, [10, 11, 0], [[101130 / 20352, 0, 0, .496875], [5, 0, 0, .5], [.078125, 0, 0, .003125]]),
+])
+def test_float_temporal_integration_weights_color_by_coverage(tmp_path, monkeypatch, fps, indices, expected):
     monkeypatch.setattr(motion_render, "RUNTIME", Path(__file__).resolve().parents[1] / "frontend/tests/float-export-runner.mjs")
     spec = MotionSpec(code=SOURCE.replace("vec4(f*f,t,ratio,.5)", "vec4(f,0.,0.,f/10.)"),
                       source_color_space="ACEScg", width=16, height=8, frames=6, fps={"numerator": 60})
-    plan = motion_time_plan(spec.settings(), MotionTiming(fps={"numerator": 30}, temporal_samples=4))
-    with closing(motion_render.iter_float_frames(spec, tmp_path, [1], time_plan=plan)) as frames:
-        _, raw = next(frames)
-        pixels = decode_float_frame(raw.read_bytes(), 16, 8, source="ACEScg")
-    # E[RGB*alpha]/E[alpha], not E[straight RGB]. Exposure samples span 1.625..2.375.
-    np.testing.assert_allclose(pixels[0, 0], [2.0390625, 0, 0, .2], atol=1e-6)
+    plan = motion_time_plan(spec.settings(), MotionTiming(fps={"numerator": fps}, temporal_samples=4))
+    with closing(motion_render.iter_float_frames(spec, tmp_path, indices, time_plan=plan)) as frames:
+        pixels = [decode_float_frame(raw.read_bytes(), 16, 8, source="ACEScg")[0, 0] for _, raw in frames]
+    # Straight RGB is E[RGB*alpha]/E[alpha] after resolving the full exposure.
+    np.testing.assert_allclose(pixels, expected, atol=1e-6)
 
 
 @pytest.mark.integration
