@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { MotionOutputReview } from "./MotionOutputReview";
 import { JobElapsed } from "./JobElapsed";
 import {
@@ -18,11 +19,21 @@ import {
 import { Copy, Download, Film, Square } from "lucide-react";
 import { ApiError, artifactUrl, call, connect } from "./api";
 import { observeJobs } from "./jobEvents";
-import { Button, Field, Modal, Notice, Textarea } from "./components";
-import { MotionSourceEditor, sourceFilesError } from "./MotionSourceEditor";
+import {
+  Button,
+  Disclosure,
+  Field,
+  Modal,
+  Notice,
+  Toast,
+  Textarea,
+} from "./components";
+import { CodeEditor } from "./CodeEditor";
+import { MotionSourceFiles, sourceFilesError } from "./MotionSourceEditor";
 import { DeliveryDestination } from "./DeliveryDestination";
 import { OpenExportFolder } from "./ExportFolders";
 import { MotionPreview } from "./MotionPreview";
+import { PythonWorkbenchPreview } from "./PythonPreview";
 import type {
   Artifact,
   Capability,
@@ -191,6 +202,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   projectId,
   step,
   onStepChange,
+  jobActions,
   onSelected,
   onSessionChange,
   onTemplates,
@@ -200,6 +212,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   projectId: string;
   projectDirectory?: string;
   step: WorkflowStep;
+  jobActions: HTMLElement | null;
   onStepChange: (step: WorkflowStep) => void;
   onSelected: () => void;
   onSessionChange: (state: MotionSession) => void;
@@ -232,6 +245,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const savedRef = useRef(saved);
   savedRef.current = saved;
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [filePath, setFilePath] = useState("");
   const [layerIndex, setLayerIndex] = useState<number | null>(null);
   const [targetSpace, setTargetSpace] =
     useState<MotionSourceSpace>("Linear Rec.2020");
@@ -283,6 +297,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       : null;
   const source =
     editingLayer === null ? draft : draft?.preserved_layers[editingLayer];
+  // An external revision may remove the selected chapter. Fall back to its entry.
+  const sourceFiles = source?.files ?? {};
+  const chapter = Object.hasOwn(sourceFiles, filePath) ? filePath : "";
   const sourceSpaces =
     caps?.engines["three-float-v1"].source_color_spaces ?? [];
   const spaceLabel = (value: MotionSourceSpace) =>
@@ -487,6 +504,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     draftRef.current = null;
     setSaved(null);
     setDraft(null);
+    setFilePath("");
     setLayerIndex(null);
     setJobPage(0);
     setJobId("");
@@ -631,6 +649,12 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     else action();
   }
   function select(reply: MotionReply) {
+    // Reloading the same work preserves its open chapter, including after a conflict.
+    if (
+      reply.record.id !== savedRef.current?.record.id ||
+      editingLayer !== null
+    )
+      setFilePath("");
     setLayerIndex(null);
     savedRef.current = reply;
     draftRef.current = fromSpec(reply.scene);
@@ -885,6 +909,12 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const proresEngine = proresEncoders?.find(
     (item) => item.value === "hardware",
   );
+  function selectJob(id: string) {
+    if (id === jobId) return;
+    setJobId(id);
+    setJob(null);
+    setArtifacts([]);
+  }
   const proresEncoderUnavailable =
     !!proresEncoders &&
     !proresEncoders.find((item) => item.value === proresEncoder)?.available;
@@ -896,11 +926,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         onCompositionStartCapture={() => compose(true)}
         onCompositionEndCapture={() => compose(false)}
       >
-        <div className="status-line" aria-live="polite">
-          {pending ? pending + "…" : status}
-        </div>
-        <Notice text={error} error />
-        <Notice text={loadError} error />
+        {active && (
+          <Toast text={pending ? pending + "…" : status} pending={!!pending} />
+        )}
         {(loadError || syncPaused) && (
           <Button
             onClick={() =>
@@ -918,7 +946,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
           <div className="workflow-empty">
             <Film size={28} aria-hidden="true" />
             <h3>打开或新建一个作品</h3>
-            <p>在上方选择作品，或选择 Three.js / React 类型后新建。</p>
+            <p>在“作品”页打开已有作品，或选择引擎新建作品。</p>
           </div>
         )}
         {draft && (
@@ -931,110 +959,40 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                 <div className="section-heading">
                   <h2>动画代码</h2>
                   <span className="tiny-label">
-                    {draft.engine === "remotion-sdr-v1"
-                      ? "Animation.tsx · SDR"
-                      : "Animation.ts · HDR 浮点"}
+                    {chapter ||
+                      (draft.engine === "remotion-sdr-v1"
+                        ? "Animation.tsx · SDR"
+                        : draft.engine === "python-float-v1"
+                          ? "animation.py · numpy 浮点"
+                          : "Animation.ts · HDR 浮点")}
                   </span>
                 </div>
-                <Field
-                  label="动画名称"
-                  id="motion-name"
-                  invalid={valid.field === "name"}
-                >
-                  <input
-                    id="motion-name"
-                    value={draft.name}
-                    maxLength={120}
-                    aria-invalid={valid.field === "name"}
-                    onChange={(event) => change("name", event.target.value)}
-                  />
-                </Field>
-                {draft.engine === "three-float-v1" && (
-                  <div className="frame-settings">
-                    <p className="technical-note">
-                      当前创作空间：{spaceLabel(draft.source_color_space)}· 线性
-                    </p>
-                    <Field label="管线目标空间" id="motion-target-space">
-                      <select
-                        id="motion-target-space"
-                        value={targetSpace}
-                        disabled={!sourceSpaces.length || !!pending}
-                        onChange={(event) =>
-                          setTargetSpace(
-                            event.target.value as MotionSourceSpace,
-                          )
-                        }
-                      >
-                        {sourceSpaces.map((space) => (
-                          <option key={space.value} value={space.value}>
-                            {space.label}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Button
-                      disabled={
-                        dirty ||
-                        !!pending ||
-                        composing ||
-                        !sourceSpaces.length ||
-                        targetSpace === draft.source_color_space
-                      }
-                      onClick={() => void upgrade()}
-                    >
-                      升级色彩管线
-                    </Button>
-                    {/* Pipeline consequences remain available before committing an upgrade. */}
-                    <details className="technical-note">
-                      <summary>管线升级说明</summary>
-                      <p>
-                        先保存再升级。旧源码保留为背景图层并在线性空间转换；图层之间不共享深度。扩大色域不会自动增加饱和度。
-                      </p>
-                    </details>
-                    {!!draft.preserved_layers.length && (
-                      <Field label="编辑图层" id="motion-source-layer">
-                        <select
-                          id="motion-source-layer"
-                          value={editingLayer ?? "native"}
-                          onChange={(event) =>
-                            setLayerIndex(
-                              event.target.value === "native"
-                                ? null
-                                : Number(event.target.value),
-                            )
-                          }
-                        >
-                          <option value="native">
-                            新内容 · {spaceLabel(draft.source_color_space)}
-                          </option>
-                          {draft.preserved_layers.map((layer, index) => (
-                            <option key={index} value={index}>
-                              保留图层 {index + 1} ·{" "}
-                              {spaceLabel(
-                                layer.source_color_space ??
-                                  "Linear Rec.709 (sRGB)",
-                              )}
-                            </option>
-                          ))}
-                        </select>
-                      </Field>
-                    )}
-                  </div>
-                )}
-                <MotionSourceEditor
-                  key={`${saved!.record.id}:${editingLayer ?? "native"}`}
-                  engine={draft.engine}
-                  code={source?.code ?? draft.code}
-                  files={source?.files ?? {}}
-                  onCode={(code) => changeSource("code", code)}
-                  onFiles={(files) => changeSource("files", files)}
+                <CodeEditor
+                  key={`${saved!.record.id}:${editingLayer ?? "native"}:${chapter}`}
+                  value={
+                    chapter
+                      ? sourceFiles[chapter]
+                      : (source?.code ?? draft.code)
+                  }
+                  onChange={(value) =>
+                    chapter
+                      ? changeSource("files", {
+                          ...sourceFiles,
+                          [chapter]: value,
+                        })
+                      : changeSource("code", value)
+                  }
                   onComposing={compose}
-                  disabled={!!pending || composing}
+                  language={
+                    draft.engine === "python-float-v1" ? "python" : "typescript"
+                  }
                 />
                 <p id="motion-code-help" className="technical-note">
                   {draft.engine === "remotion-sdr-v1"
                     ? "React 组件 · useCurrentFrame() 驱动时间 · Tab 离开编辑器"
-                    : `工厂返回 scene、camera、update · ${spaceLabel(source?.source_color_space ?? draft.source_color_space)} · 线性 RGB`}
+                    : draft.engine === "python-float-v1"
+                      ? `定义 render(t, frame, width, height) → float32 H×W×4（直通 Alpha）· ${spaceLabel(source?.source_color_space ?? draft.source_color_space)} · 线性 RGB · 本地 Python 子进程渲染`
+                      : `工厂返回 scene、camera、update · ${spaceLabel(source?.source_color_space ?? draft.source_color_space)} · 线性 RGB`}
                 </p>
                 <div className="motion-save-actions">
                   <Button
@@ -1072,117 +1030,225 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                 />
                 <Notice text={syncError} error />
                 <Notice text={valid.error} error />
-                <details className="technical-note">
-                  <summary>代码约定与可用依赖</summary>
-                  <p>
-                    可导入 {caps?.engines[draft.engine].imports.join("、")}
-                    。依赖均在本地安装，不支持网络资源或任意文件导入。避免使用
-                    Date.now()、随机数或 useFrame()
-                    累加动画；每一帧应由帧号决定。
-                  </p>
-                </details>
-                {draft.engine === "three-float-v1" && (
-                  <div className="technical-note">
-                    <p>
-                      {!dirty && saved?.color_review?.status === "reviewed"
-                        ? `源码颜色契约已审核 · ${saved.color_review.reviewer}`
-                        : "源码颜色契约未审核"}
-                      。审核是对当前修订的人工记录，独立于浮点链路验证。
-                    </p>
-                    <Button
-                      disabled={dirty || !!pending || composing}
-                      onClick={() => {
-                        setReviewTarget(saved);
-                        setReviewError("");
-                        setReviewNotes("");
-                      }}
-                    >
-                      记录源码审核
-                    </Button>
-                  </div>
-                )}
               </section>
               <div className="motion-preview-column">
-                <MotionPreview
-                  projectId={projectId}
-                  spec={valid.spec}
-                  sceneId={saved!.record.id}
-                  active={active && step === "preview"}
-                  composing={composing}
-                />
-                <section className="motion-settings" aria-label="动画规格">
-                  <div className="section-heading">
-                    {/* This is a sibling panel, including after the iframe's document heading. */}
-                    <h2>画面与时间</h2>
-                    <small>
-                      {valid.spec
-                        ? `${((valid.spec.frames * valid.spec.fps.denominator) / valid.spec.fps.numerator).toFixed(2)} 秒`
-                        : "请完善规格"}
-                    </small>
-                  </div>
-                  <div className="motion-spec-fields">
-                    {(
-                      [
-                        ["width", "宽度"],
-                        ["height", "高度"],
-                        ["frames", "总帧数"],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <Field
-                        key={key}
-                        label={label}
-                        id={"motion-" + key}
-                        invalid={valid.field === key}
-                      >
-                        <input
-                          id={"motion-" + key}
-                          type="number"
-                          min={1}
-                          max={specificationMax}
-                          step={1}
-                          value={draft[key]}
-                          aria-invalid={valid.field === key}
-                          onChange={(event) => change(key, event.target.value)}
-                        />
-                      </Field>
-                    ))}
+                {draft.engine === "python-float-v1" ? (
+                  // No browser runtime: frames come from the local daemon.
+                  <PythonWorkbenchPreview
+                    spec={valid.spec}
+                    active={active && step === "preview" && !composing}
+                  />
+                ) : (
+                  <MotionPreview
+                    projectId={projectId}
+                    spec={valid.spec}
+                    sceneId={saved!.record.id}
+                    active={active && step === "preview"}
+                    composing={composing}
+                  />
+                )}
+                <Disclosure title="源码设置" preference="motion.source">
+                  <div className="motion-settings">
                     <Field
-                      label="常用帧率"
-                      id="motion-fps"
-                      hint="项目创作时基；临时降帧请在配置交付中修改输出帧率。"
-                    >
-                      <select
-                        id="motion-fps"
-                        value={draft.fps}
-                        onChange={(event) => change("fps", event.target.value)}
-                      >
-                        {!rates.includes(draft.fps) && (
-                          <option value={draft.fps}>{draft.fps} fps</option>
-                        )}
-                        {rates.map((rate) => (
-                          <option key={rate} value={rate}>
-                            {rate} fps
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field
-                      label="自定义帧率（分子/分母）"
-                      id="motion-custom-fps"
-                      invalid={valid.field === "fps"}
-                      hint="例如 24000/1001、120/1 或 1/2。"
+                      label="动画名称"
+                      id="motion-name"
+                      invalid={valid.field === "name"}
                     >
                       <input
-                        id="motion-custom-fps"
-                        value={draft.fps}
-                        spellCheck={false}
-                        aria-invalid={valid.field === "fps"}
-                        aria-describedby="motion-custom-fps-help"
-                        onChange={(event) => change("fps", event.target.value)}
+                        id="motion-name"
+                        value={draft.name}
+                        maxLength={120}
+                        aria-invalid={valid.field === "name"}
+                        onChange={(event) => change("name", event.target.value)}
                       />
                     </Field>
+                    {draft.engine === "three-float-v1" && (
+                      <div className="frame-settings">
+                        <p className="technical-note">
+                          当前创作空间：{spaceLabel(draft.source_color_space)}·
+                          线性
+                        </p>
+                        <Field label="管线目标空间" id="motion-target-space">
+                          <select
+                            id="motion-target-space"
+                            value={targetSpace}
+                            disabled={!sourceSpaces.length || !!pending}
+                            onChange={(event) =>
+                              setTargetSpace(
+                                event.target.value as MotionSourceSpace,
+                              )
+                            }
+                          >
+                            {sourceSpaces.map((space) => (
+                              <option key={space.value} value={space.value}>
+                                {space.label}
+                              </option>
+                            ))}
+                          </select>
+                        </Field>
+                        <Button
+                          disabled={
+                            dirty ||
+                            !!pending ||
+                            composing ||
+                            !sourceSpaces.length ||
+                            targetSpace === draft.source_color_space
+                          }
+                          onClick={() => void upgrade()}
+                        >
+                          升级色彩管线
+                        </Button>
+                        {/* Pipeline consequences remain available before committing an upgrade. */}
+                        <details className="technical-note">
+                          <summary>管线升级说明</summary>
+                          <p>
+                            先保存再升级。旧源码保留为背景图层并在线性空间转换；图层之间不共享深度。扩大色域不会自动增加饱和度。
+                          </p>
+                        </details>
+                        {!!draft.preserved_layers.length && (
+                          <Field label="编辑图层" id="motion-source-layer">
+                            <select
+                              id="motion-source-layer"
+                              value={editingLayer ?? "native"}
+                              onChange={(event) => {
+                                setFilePath("");
+                                setLayerIndex(
+                                  event.target.value === "native"
+                                    ? null
+                                    : Number(event.target.value),
+                                );
+                              }}
+                            >
+                              <option value="native">
+                                新内容 · {spaceLabel(draft.source_color_space)}
+                              </option>
+                              {draft.preserved_layers.map((layer, index) => (
+                                <option key={index} value={index}>
+                                  保留图层 {index + 1} ·{" "}
+                                  {spaceLabel(
+                                    layer.source_color_space ??
+                                      "Linear Rec.709 (sRGB)",
+                                  )}
+                                </option>
+                              ))}
+                            </select>
+                          </Field>
+                        )}
+                      </div>
+                    )}
+                    <MotionSourceFiles
+                      key={`${saved!.record.id}:${editingLayer ?? "native"}`}
+                      engine={draft.engine}
+                      files={sourceFiles}
+                      code={source?.code ?? draft.code}
+                      selected={chapter}
+                      onSelect={setFilePath}
+                      onFiles={(files) => changeSource("files", files)}
+                      disabled={!!pending || composing}
+                    />
+                    <details className="technical-note">
+                      <summary>代码约定与可用依赖</summary>
+                      <p>
+                        可导入 {caps?.engines[draft.engine].imports.join("、")}
+                        。依赖均在本地安装，不支持网络资源或任意文件导入。避免使用
+                        Date.now()、随机数或 useFrame()
+                        累加动画；每一帧应由帧号决定。
+                      </p>
+                    </details>
+                    {draft.engine === "three-float-v1" && (
+                      <div className="technical-note">
+                        <p>
+                          {!dirty && saved?.color_review?.status === "reviewed"
+                            ? `源码颜色契约已审核 · ${saved.color_review.reviewer}`
+                            : "源码颜色契约未审核"}
+                          。审核是对当前修订的人工记录，独立于浮点链路验证。
+                        </p>
+                        <Button
+                          disabled={dirty || !!pending || composing}
+                          onClick={() => {
+                            setReviewTarget(saved);
+                            setReviewError("");
+                            setReviewNotes("");
+                          }}
+                        >
+                          记录源码审核
+                        </Button>
+                      </div>
+                    )}
                   </div>
-                </section>
+                </Disclosure>
+                <Disclosure title="画面与时间" preference="motion.canvas">
+                  <div className="motion-settings">
+                    <div className="motion-spec-fields">
+                      {(
+                        [
+                          ["width", "宽度"],
+                          ["height", "高度"],
+                          ["frames", "总帧数"],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <Field
+                          key={key}
+                          label={label}
+                          id={"motion-" + key}
+                          invalid={valid.field === key}
+                        >
+                          <input
+                            id={"motion-" + key}
+                            type="number"
+                            min={1}
+                            max={specificationMax}
+                            step={1}
+                            value={draft[key]}
+                            aria-invalid={valid.field === key}
+                            onChange={(event) =>
+                              change(key, event.target.value)
+                            }
+                          />
+                        </Field>
+                      ))}
+                      <Field
+                        label="常用帧率"
+                        id="motion-fps"
+                        hint="项目创作时基；临时降帧请在配置交付中修改输出帧率。"
+                      >
+                        <select
+                          id="motion-fps"
+                          value={draft.fps}
+                          onChange={(event) =>
+                            change("fps", event.target.value)
+                          }
+                        >
+                          {!rates.includes(draft.fps) && (
+                            <option value={draft.fps}>{draft.fps} fps</option>
+                          )}
+                          {rates.map((rate) => (
+                            <option key={rate} value={rate}>
+                              {rate} fps
+                            </option>
+                          ))}
+                        </select>
+                      </Field>
+                      <Field
+                        label="自定义帧率（分子/分母）"
+                        id="motion-custom-fps"
+                        invalid={valid.field === "fps"}
+                        hint="例如 24000/1001、120/1 或 1/2。"
+                      >
+                        <input
+                          id="motion-custom-fps"
+                          value={draft.fps}
+                          spellCheck={false}
+                          aria-invalid={valid.field === "fps"}
+                          aria-describedby="motion-custom-fps-help"
+                          onChange={(event) =>
+                            change("fps", event.target.value)
+                          }
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                </Disclosure>
               </div>
             </div>
             <section
@@ -1651,193 +1717,244 @@ export const MotionWorkbench = memo(function MotionWorkbench({
           </>
         )}
         <section
-          className="motion-results"
+          className="motion-results jobs-layout"
           aria-label="动画渲染成果"
           hidden={step !== "jobs"}
         >
-          <div className="section-heading">
-            <h2>渲染任务与成果</h2>
-            <small>{jobTotal} 个任务</small>
-          </div>
-          <Notice
-            text={
-              jobListError || jobDetailError
-                ? `任务同步暂时失败，正在重试：${jobListError || jobDetailError}`
-                : ""
-            }
-            error
-          />
-          {history.length > 0 && (
-            <Field label="动画渲染任务" id="motion-job">
-              <select
-                id="motion-job"
-                value={jobId}
-                onChange={(event) => {
-                  setJobId(event.target.value);
-                  setJob(null);
-                  setArtifacts([]);
-                }}
-              >
-                <option value="" disabled>
-                  选择任务
-                </option>
-                {job && !history.some((item) => item.id === job.id) && (
-                  <option value={job.id}>
-                    {job.id.slice(0, 8)} · {statusLabel[job.status]}
-                  </option>
-                )}
-                {history.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.id.slice(0, 8)} · {statusLabel[item.status]} ·{" "}
-                    {item.settings.width} × {item.settings.height}
-                  </option>
-                ))}
-              </select>
-            </Field>
-          )}
-          {jobTotal > pageSize && (
-            <div className="pagination">
-              <Button
-                disabled={!jobPage}
-                onClick={() => setJobPage((old) => old - 1)}
-              >
-                上一页动画任务
-              </Button>
-              <span>
-                {jobPage + 1} / {Math.ceil(jobTotal / pageSize)}
-              </span>
-              <Button
-                disabled={(jobPage + 1) * pageSize >= jobTotal}
-                onClick={() => setJobPage((old) => old + 1)}
-              >
-                下一页动画任务
-              </Button>
+          <div className="job-panel">
+            <div className="section-heading">
+              <h2>渲染任务与成果</h2>
+              <small>{jobTotal} 个任务</small>
             </div>
-          )}
-          {!jobId && (
-            <p className="panel-description">
-              导出后在这里查看进度、下载视频和验证报告。
-            </p>
-          )}
-          {job && (
-            <>
-              <div className="motion-job-status">
-                <strong>
-                  {statusLabel[job.status]} ·{" "}
-                  {stageLabel[job.stage] || statusLabel[job.status]}
-                </strong>
-                <span className="mono">
-                  {job.completed_frames} / {job.settings.frames} 帧 ·{" "}
-                  {job.settings.fps.numerator}/{job.settings.fps.denominator}{" "}
-                  fps
-                </span>
-                <JobElapsed job={job} active={active && step === "jobs"} />
-                {["queued", "running"].includes(job.status) && (
-                  <Button
-                    disabled={!!pending}
-                    onClick={() => void jobAction("cancel_job")}
-                  >
-                    <Square size={13} />
-                    取消渲染
-                  </Button>
-                )}
-                {["failed", "cancelled", "interrupted"].includes(
-                  job.status,
-                ) && (
-                  <Button
-                    disabled={!!pending}
-                    onClick={() => void jobAction("resume_job")}
-                  >
-                    重试渲染
-                  </Button>
-                )}
-              </div>
-              <progress
-                aria-label="动画导出进度"
-                value={job.progress}
-                max={1}
-              />
-              <Notice text={job.error?.message || ""} error />
-              {verification && (
-                <p className="panel-description">
-                  {verification.float_pipeline_verified
-                    ? "浮点链路已验证"
-                    : "SDR 截图链路 · 不属于浮点母版"}
-                  {verification.source_color_contract?.status !==
-                    "not_applicable" && (
-                    <>
-                      {" "}
-                      ·{" "}
-                      {verification.source_color_contract?.status === "reviewed"
-                        ? "源码颜色契约已审核"
-                        : "源码颜色契约未审核"}
-                    </>
+            <Notice
+              text={
+                jobListError || jobDetailError
+                  ? `任务同步暂时失败，正在重试：${jobListError || jobDetailError}`
+                  : ""
+              }
+              error
+            />
+            {history.length > 0 && (
+              <Field label="动画渲染任务" id="motion-job">
+                <select
+                  id="motion-job"
+                  value={jobId}
+                  onChange={(event) => selectJob(event.target.value)}
+                >
+                  <option value="" disabled>
+                    选择任务
+                  </option>
+                  {job && !history.some((item) => item.id === job.id) && (
+                    <option value={job.id}>
+                      {job.id.slice(0, 8)} · {statusLabel[job.status]}
+                    </option>
                   )}
-                  {(verification.native_color_tags_verified ||
-                    verification.video?.native_color_tags_verified) &&
-                    " · 视频色彩标签已验证"}
-                  {verification.video?.color_declaration_verified &&
-                    " · ACEScct 声明已验证；Resolve 输入需手动指定，实际导入未验证"}
-                </p>
+                  {history.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.id.slice(0, 8)} · {statusLabel[item.status]} ·{" "}
+                      {item.settings.width} × {item.settings.height}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+            {history.length > 0 && (
+              <div className="motion-job-list" aria-label="本页动画任务">
+                {history.map((item) => (
+                  <div
+                    key={item.id}
+                    className={"job-row" + (item.id === jobId ? " active" : "")}
+                  >
+                    <Button
+                      className="job-identity"
+                      aria-pressed={item.id === jobId}
+                      onClick={() => selectJob(item.id)}
+                    >
+                      <Film size={14} />
+                      <span>
+                        {item.id.slice(0, 8)}
+                        <small>
+                          {item.settings.width} × {item.settings.height} ·{" "}
+                          {item.settings.frames} 帧
+                        </small>
+                      </span>
+                    </Button>
+                    <div className="job-progress">
+                      <span className={"state-chip job-" + item.status}>
+                        {statusLabel[item.status]}
+                      </span>
+                      <progress
+                        value={item.progress}
+                        max={1}
+                        aria-label={"任务 " + item.id.slice(0, 8) + " 进度"}
+                      />
+                    </div>
+                    <JobElapsed job={item} active={active && step === "jobs"} />
+                  </div>
+                ))}
+              </div>
+            )}
+            {jobActions &&
+              active &&
+              step === "jobs" &&
+              createPortal(
+                <div className="pagination">
+                  <Button
+                    disabled={!jobPage}
+                    onClick={() => setJobPage((old) => old - 1)}
+                  >
+                    上一页动画任务
+                  </Button>
+                  <span>
+                    {jobPage + 1} /{" "}
+                    {Math.max(1, Math.ceil(jobTotal / pageSize))}
+                  </span>
+                  <Button
+                    disabled={(jobPage + 1) * pageSize >= jobTotal}
+                    onClick={() => setJobPage((old) => old + 1)}
+                  >
+                    下一页动画任务
+                  </Button>
+                </div>,
+                jobActions,
               )}
-              {thumbnail && (
-                <img
-                  className="preview-image"
-                  src={artifactUrl(thumbnail.id)}
-                  alt="导出画面的 sRGB 预览"
+            {!history.length && !jobId && (
+              <p className="panel-description">
+                导出后在这里查看进度、下载视频和验证报告。
+                <Button onClick={() => onStepChange("delivery")}>
+                  前往交付
+                </Button>
+              </p>
+            )}
+          </div>
+          <div className="results-panel" aria-label="所选任务成果">
+            <h3>任务成果</h3>
+            {!job && (
+              <p className="empty-small">
+                {jobId ? "正在读取任务…" : "选择任务，查看生成成果"}
+              </p>
+            )}
+            {job && (
+              <>
+                <div className="motion-job-status">
+                  <strong className={`state-chip job-${job.status}`}>
+                    {statusLabel[job.status]} ·{" "}
+                    {stageLabel[job.stage] || statusLabel[job.status]}
+                  </strong>
+                  <span className="mono">
+                    {job.completed_frames} / {job.settings.frames} 帧 ·{" "}
+                    {job.settings.fps.numerator}/{job.settings.fps.denominator}{" "}
+                    fps
+                  </span>
+                  <JobElapsed job={job} active={active && step === "jobs"} />
+                  {["queued", "running"].includes(job.status) && (
+                    <Button
+                      disabled={!!pending}
+                      onClick={() => void jobAction("cancel_job")}
+                    >
+                      <Square size={13} />
+                      取消渲染
+                    </Button>
+                  )}
+                  {["failed", "cancelled", "interrupted"].includes(
+                    job.status,
+                  ) && (
+                    <Button
+                      disabled={!!pending}
+                      onClick={() => void jobAction("resume_job")}
+                    >
+                      重试渲染
+                    </Button>
+                  )}
+                </div>
+                <progress
+                  aria-label="动画导出进度"
+                  value={job.progress}
+                  max={1}
                 />
-              )}
-              <div className="motion-artifact-actions">
-                {video && (
-                  <a href={artifactUrl(video.id, true)} className="button">
-                    <Download size={15} />
-                    下载视频{" "}
-                    {video.mime_type === "video/quicktime" ? "MOV" : "MP4"}
-                  </a>
+                <Notice text={job.error?.message || ""} error />
+                {verification && (
+                  <p className="panel-description">
+                    {verification.float_pipeline_verified
+                      ? "浮点链路已验证"
+                      : "SDR 截图链路 · 不属于浮点母版"}
+                    {verification.source_color_contract?.status !==
+                      "not_applicable" && (
+                      <>
+                        {" "}
+                        ·{" "}
+                        {verification.source_color_contract?.status ===
+                        "reviewed"
+                          ? "源码颜色契约已审核"
+                          : "源码颜色契约未审核"}
+                      </>
+                    )}
+                    {(verification.native_color_tags_verified ||
+                      verification.video?.native_color_tags_verified) &&
+                      " · 视频色彩标签已验证"}
+                    {verification.video?.color_declaration_verified &&
+                      " · ACEScct 声明已验证；Resolve 输入需手动指定，实际导入未验证"}
+                  </p>
                 )}
-                {archive && (
-                  // Native downloads stream to the browser's chosen location;
-                  // never fetch an entire EXR archive into an in-memory Blob.
-                  <a href={artifactUrl(archive.id, true)} className="button">
-                    下载 ACEScg 母版 ZIP
-                  </a>
+                {thumbnail && (
+                  <img
+                    className="preview-image"
+                    src={artifactUrl(thumbnail.id)}
+                    alt="导出画面的 sRGB 预览"
+                  />
                 )}
-                {report && (
-                  <a href={artifactUrl(report.id, true)} className="button">
-                    下载验证报告
-                  </a>
-                )}
-                {colorEncoding && (
-                  <a
-                    href={artifactUrl(colorEncoding.id, true)}
-                    className="button"
-                  >
-                    下载色彩编码说明
-                  </a>
-                )}
-                {job.export_completed && job.export_path && (
-                  <Button onClick={() => void copy(job.export_path!)}>
-                    <Copy size={14} />
-                    复制导出路径
-                  </Button>
-                )}
-                {job.export_completed &&
-                  job.status === "completed" &&
-                  job.export_path && (
-                    <OpenExportFolder directory={job.export_path} />
+                <div className="motion-artifact-actions">
+                  {video && (
+                    <a href={artifactUrl(video.id, true)} className="button">
+                      <Download size={15} />
+                      下载视频{" "}
+                      {video.mime_type === "video/quicktime" ? "MOV" : "MP4"}
+                    </a>
                   )}
-              </div>
-              {archive?.representation === "zip-stream" && (
-                <p className="panel-description">
-                  母版 ZIP
-                  在下载时生成，不额外占用导出盘空间；下载中断后需重新开始。
-                </p>
-              )}
-              {job.export_completed && (
-                <p className="mono motion-path">{job.export_path}</p>
-              )}
-            </>
-          )}
+                  {archive && (
+                    // Native downloads stream to the browser's chosen location;
+                    // never fetch an entire EXR archive into an in-memory Blob.
+                    <a href={artifactUrl(archive.id, true)} className="button">
+                      下载 ACEScg 母版 ZIP
+                    </a>
+                  )}
+                  {report && (
+                    <a href={artifactUrl(report.id, true)} className="button">
+                      下载验证报告
+                    </a>
+                  )}
+                  {colorEncoding && (
+                    <a
+                      href={artifactUrl(colorEncoding.id, true)}
+                      className="button"
+                    >
+                      下载色彩编码说明
+                    </a>
+                  )}
+                  {job.export_completed && job.export_path && (
+                    <Button onClick={() => void copy(job.export_path!)}>
+                      <Copy size={14} />
+                      复制导出路径
+                    </Button>
+                  )}
+                  {job.export_completed &&
+                    job.status === "completed" &&
+                    job.export_path && (
+                      <OpenExportFolder directory={job.export_path} />
+                    )}
+                </div>
+                {archive?.representation === "zip-stream" && (
+                  <p className="panel-description">
+                    母版 ZIP
+                    在下载时生成，不额外占用导出盘空间；下载中断后需重新开始。
+                  </p>
+                )}
+                {job.export_completed && (
+                  <p className="mono motion-path">{job.export_path}</p>
+                )}
+              </>
+            )}
+          </div>
         </section>
       </div>
       <Modal

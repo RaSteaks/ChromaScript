@@ -2,7 +2,10 @@
 import { connect } from "./api";
 
 type JobChange = { project_id: string; job_id: string; kind: string } | null;
-type Listener = { change: (event: JobChange) => void; error: () => void };
+type Listener = {
+  change: (event: JobChange) => void;
+  error: (cause: Error) => void;
+};
 const listeners = new Set<Listener>();
 let source: EventSource | null = null;
 let retryTimer: number | undefined;
@@ -17,7 +20,8 @@ function open() {
       for (const entry of listeners) entry.change(change);
     };
     source.onerror = () => {
-      for (const entry of listeners) entry.error();
+      for (const entry of listeners)
+        entry.error(new Error("任务通知连接中断，正在重新连接。"));
       source?.close();
       source = null;
       reconnect();
@@ -35,8 +39,10 @@ function reconnect() {
       // operation token before reopening, then reconcile on the initial signal.
       await connect(AbortSignal.timeout(10000));
       open();
-    } catch {
-      // Only the failed notification connection retries; there is no list poll.
+    } catch (cause) {
+      // A failed session request distinguishes a disconnected daemon from a dropped stream.
+      if (cause instanceof Error)
+        for (const entry of listeners) entry.error(cause);
     } finally {
       connecting = false;
       if (!source) reconnect();
@@ -105,7 +111,7 @@ export function observeJobs(
       )
         schedule();
     },
-    error: () => onError(new Error("任务通知连接中断，正在重新连接。")),
+    error: onError,
   });
   // Initial/page reads and reconnect reconciliation close the subscription race.
   schedule(0);

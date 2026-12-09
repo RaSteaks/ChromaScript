@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Slate & Takes</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:#0F1012;color:#E6E4DF;font:13px/1.4 "PingFang SC",system-ui,sans-serif}
+.mono{font-family:"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
+.cap{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:#8A8D92}
+header{height:40px;display:flex;align-items:center;gap:18px;padding:0 14px;background:#141517;border-bottom:1px solid #2A2C30}
+header b{font-weight:600}
+.pages{display:flex;gap:2px;margin-left:24px}
+.pages span{padding:6px 14px;border-radius:4px;color:#8A8D92}
+.pages span.on{background:#26282C;color:#E6E4DF}
+.agent{margin-left:auto;display:flex;align-items:center;gap:8px;color:#B9B7B1}
+.dot{width:7px;height:7px;border-radius:50%;background:#7CC48F}
+.main{display:grid;grid-template-columns:250px 1fr 360px;height:520px;border-bottom:1px solid #2A2C30}
+.pool{background:#141517;border-right:1px solid #2A2C30;padding:12px}
+.pool .row{display:grid;grid-template-columns:1fr auto;padding:7px 8px;border-radius:4px}
+.pool .row.sel{background:#22242A}
+.pool small{color:#8A8D92}
+.mon{display:flex;flex-direction:column;background:#1A1B1D}
+.pic{flex:1;margin:14px 14px 0;background:linear-gradient(90deg,#120208,#ff2e8a 45%,#ff63b0 60%,#2a1a9a 88%,#0a2fd0);border-radius:2px}
+.tc{display:flex;align-items:center;justify-content:space-between;padding:10px 16px}
+.led{font-family:"SF Mono",Menlo,monospace;font-size:22px;color:#FF5A3C;letter-spacing:.04em}
+.tp{display:flex;gap:6px}.tp i{width:30px;height:26px;border:1px solid #33363B;border-radius:4px;display:block}
+.tp i.play{background:#E6E4DF;border-color:#E6E4DF}
+.insp{background:#141517;border-left:1px solid #2A2C30;padding:12px;display:flex;flex-direction:column;gap:10px}
+.slate{background:#0B0B0C;border:1px solid #3A3C40;border-radius:3px}
+.sticks{height:16px;background:repeating-linear-gradient(-45deg,#0B0B0C 0 12px,#E6E4DF 12px 24px);border-bottom:1px solid #3A3C40}
+.fields{display:grid;grid-template-columns:1.4fr 1fr 1fr}
+.fields div{padding:7px 9px;border-right:1px solid #2A2C30;border-bottom:1px solid #2A2C30}
+.fields div:nth-child(3n){border-right:0}
+.fields strong{display:block;font-size:17px;font-weight:600;margin-top:2px}
+.takes .t{display:grid;grid-template-columns:52px 1fr auto;gap:8px;padding:6px 4px;border-bottom:1px solid #222428;align-items:center}
+.takes .t.cur{color:#E6E4DF}.takes .t{color:#9A9C9F}
+.new{font-size:10px;color:#0F1012;background:#E6E4DF;padding:1px 5px;border-radius:2px}
+.note{background:#1C1D20;border:1px solid #2E3035;border-radius:4px;padding:9px;color:#B9B7B1;height:64px}
+.send{align-self:flex-start;background:#E6E4DF;color:#0F1012;padding:6px 14px;border-radius:4px;font-weight:600}
+.tl{height:340px;background:#121315;position:relative}
+.ruler{height:26px;margin-left:72px;border-bottom:1px solid #2A2C30;display:flex}
+.ruler span{flex:1;border-left:1px solid #2A2C30;padding:5px 4px;color:#6E7176;font-size:10px}
+.lane{display:flex;height:54px;border-bottom:1px solid #0C0C0D}
+.lane .h{width:72px;padding:18px 12px;color:#8A8D92;background:#161719;border-right:1px solid #2A2C30}
+.lane .tr{position:relative;flex:1}
+.clip{position:absolute;top:5px;bottom:5px;background:#2B2D31;border:1px solid #3A3D42;border-radius:3px;padding:6px 8px;font-size:12px}
+.clip small{display:block;color:#8A8D92;font-size:10px}
+.clip.sel{border-color:#E6E4DF;box-shadow:inset 0 0 0 1px #E6E4DF}
+.clip.shoot{background:repeating-linear-gradient(-45deg,#2B2D31 0 8px,#34363b 8px 16px)}
+.clip .tk{position:absolute;right:6px;top:6px;font-size:10px;color:#E6E4DF}
+.audio{background:#202426;border-color:#30373A}
+.ph{position:absolute;left:520px;top:0;bottom:0;width:1px;background:#FF5A3C}
+</style></head><body>
+<header><b>ChromaScript</b><span class="cap">项目 · 光谱短片</span>
+<nav class="pages"><span>媒体</span><span class="on">剪辑</span><span>代码</span><span>声音</span><span>交付</span><span>任务</span></nav>
+<div class="agent"><span class="dot"></span>Claude Code 已连接 · 正在拍 Take 3 · Python 光带</div></header>
+<div class="main">
+<aside class="pool"><p class="cap" style="margin-bottom:8px">媒体池 · 5</p>
+<div class="row"><span>广色域渐变</span><small class="mono">WGSL</small></div>
+<div class="row sel"><span>Python 光带</span><small class="mono">PY · T3</small></div>
+<div class="row"><span>HDR 光能渐变</span><small class="mono">THREE</small></div>
+<div class="row"><span>React 片头</span><small class="mono">SDR</small></div>
+<div class="row"><span>节拍 · 6.0s</span><small class="mono">WAV</small></div></aside>
+<section class="mon"><div class="pic"></div>
+<div class="tc"><span class="led">00:00:03:12</span><div class="tp"><i></i><i></i><i class="play"></i><i></i><i></i></div><span class="mono" style="color:#8A8D92">节目 · sRGB 显示副本 · 源帧 42</span></div></section>
+<aside class="insp">
+<div class="slate"><div class="sticks"></div><div class="fields">
+<div><span class="cap">作品</span><strong>Python 光带</strong></div><div><span class="cap">Take</span><strong class="mono">3</strong></div><div><span class="cap">轨道</span><strong class="mono">V1</strong></div>
+<div><span class="cap">入点</span><strong class="mono">00:00:02:00</strong></div><div><span class="cap">时长</span><strong class="mono">60f</strong></div><div><span class="cap">帧率</span><strong class="mono">30/1</strong></div></div></div>
+<div class="takes"><p class="cap" style="margin-bottom:4px">Takes</p>
+<div class="t cur"><span class="mono">T3</span><span>拍摄中 · “光带更窄，结尾淡出”</span><span class="new">新</span></div>
+<div class="t"><span class="mono">T2</span><span>颜色偏暖</span><span class="mono">a29dd6</span></div>
+<div class="t"><span class="mono">T1</span><span>初版</span><span class="mono">4ef169</span></div></div>
+<p class="cap">给下一条 Take 的说明</p><div class="note">让光带在 2 秒后加速……</div><span class="send">发送给 Agent</span>
+</aside></div>
+<section class="tl"><div class="ruler"><span>00:00</span><span>00:01</span><span>00:02</span><span>00:03</span><span>00:04</span><span>00:05</span><span>00:06</span><span>00:07</span></div>
+<div class="lane"><div class="h">V2</div><div class="tr"><div class="clip" style="left:640px;width:200px">叠加标题<small>WGSL · T1</small></div></div></div>
+<div class="lane"><div class="h">V1</div><div class="tr"><div class="clip" style="left:0;width:290px">广色域渐变<small>WGSL · T1</small></div><div class="clip sel shoot" style="left:292px;width:330px">Python 光带<small>PY · 拍摄 T3 中</small><span class="tk mono">T3</span></div><div class="clip" style="left:624px;width:300px">HDR 光能渐变<small>THREE · T2</small></div></div></div>
+<div class="lane"><div class="h">A1</div><div class="tr"><div class="clip audio" style="left:145px;width:720px">节拍<small>0 dB</small></div></div></div>
+<div class="ph"></div></section>
+</body></html>

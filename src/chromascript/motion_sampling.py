@@ -361,7 +361,7 @@ class MotionSamplingOperations:
     ) -> dict[str, Any]:
         self.store.get("project", project_id)
         output = resolve_motion_output(spec.engine, output)
-        if spec.engine != "three-float-v1" or not (output.master_bit_depth or output.video.startswith("prores-")):
+        if spec.engine == "remotion-sdr-v1" or not (output.master_bit_depth or output.video.startswith("prores-")):
             raise ChromaError("estimate_unsupported", "采样估算支持浮点 EXR 和 ProRes；其他视频使用规格估算。")
         if not 1 <= len(idempotency_key) <= 200:
             raise ChromaError("idempotency_key", "提供 1–200 字符的请求标识。")

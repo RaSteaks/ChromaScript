@@ -48,6 +48,12 @@ class Store:
                 "CREATE TABLE IF NOT EXISTS job_notifications (job_id TEXT PRIMARY KEY, token TEXT NOT NULL)"
             )
 
+            # Shared by all project databases. Keep the last assigned cursor even
+            # when a project folder with the most recent feedback goes offline.
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS clip_feedback_clock (id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL)"
+            )
+
         # A copied project folder can rebuild an absent management database;
         # the project files remain authoritative and credentials stay global.
         if not self.partitioned and any((self.root / name).is_dir() for name in ('项目', '已归档')):
@@ -124,7 +130,7 @@ class Store:
     def owner(self, kind: str, identity: str, value: dict[str, Any]) -> str | None:
         if not self.partitioned:
             return None
-        if kind in ('project', 'pipeline', 'audio_timeline'):
+        if kind in ('project', 'pipeline', 'audio_timeline', 'sequence'):
             return identity
         if value.get('project_id'):
             return str(value['project_id'])

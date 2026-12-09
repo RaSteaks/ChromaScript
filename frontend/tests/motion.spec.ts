@@ -1,6 +1,5 @@
-// Five-stage navigation includes Sound before delivery.
 import { openDelivery, openPreview } from "./workspace-navigation";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,18 +45,15 @@ async function setup(page: Page, template = "radiance") {
     },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })
     .selectOption(`motion:${saved.record.id}`);
-  await page
-    .getByLabel("新建类型", { exact: true })
-    .selectOption(saved.scene.engine);
+
   await expect(page.locator("iframe[title='动画画面']")).toBeVisible({
     timeout: 20000,
   });
-  await showExamples(page);
   return { call, saved, project };
 }
 
@@ -86,9 +82,9 @@ test("unchanged animation resumes its retained preview without recompiling", asy
   page.on("request", (request) => {
     if (request.url().endsWith("/compile_motion_preview")) compilations++;
   });
-  await page.getByRole("button", { name: "4. 设置交付", exact: true }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
   // Wait beyond the compile debounce: no new request, iframe or playback clock.
   await page.waitForTimeout(700);
@@ -181,7 +177,7 @@ for (const suspendedAudio of [false, true]) {
     await page.getByRole("button", { name: "播放动画", exact: true }).click();
     await expect(probe).not.toHaveAttribute("data-frame", "11");
     await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
-    await page.getByRole("button", { name: "工作区", exact: true }).click();
+    await page.getByRole("button", { name: "代码", exact: true }).click();
     await expect(
       page.getByRole("button", { name: "播放动画", exact: true }),
     ).toBeEnabled();
@@ -342,7 +338,7 @@ test("HDR editing, seeking, recovery and actual local video export", async ({
     }),
   ).toBeDisabled();
   await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "动画 TypeScript 代码" }),
   ).toContainText("6.0,1.0,0.2");
@@ -442,6 +438,7 @@ test("Three.js preview, revision conflict, keyboard and narrow accessibility", a
     page.getByRole("region", { name: "动画实时预览" }),
   ).toContainText("8 / 11");
   await openPreview(page);
+  await page.locator("summary").filter({hasText:"源码设置"}).click();
   await page.getByLabel("动画名称", { exact: true }).fill("本地未保存名称");
   await call("update_motion_scene", {
     scene_id: saved.record.id,
@@ -520,6 +517,7 @@ test("Three.js preview, revision conflict, keyboard and narrow accessibility", a
       () => document.documentElement.scrollWidth <= innerWidth,
     ),
   ).toBe(true);
+  await page.locator("summary").filter({hasText:"画面与时间"}).click();
   await page.getByLabel("常用帧率", { exact: true }).selectOption("24/1");
   await expect(page.getByLabel("常用帧率", { exact: true })).toHaveValue(
     "24/1",
@@ -570,7 +568,7 @@ for (const legacyStatus of [404, 405]) {
       );
     }
     await page.goto("/");
-    await page.getByRole("button", { name: "工作区", exact: true }).click();
+    await page.getByRole("button", { name: "作品", exact: true }).click();
     await expect(page.getByLabel("当前项目", { exact: true })).toHaveValue(
       project.id,
     );
@@ -596,6 +594,7 @@ for (const legacyStatus of [404, 405]) {
     await page.screenshot({
       path: `../reports/motion-recovery-${legacyStatus}.png`,
     });
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
     await page
       .getByLabel("新建类型", { exact: true })
       .selectOption("three-float-v1");
@@ -635,6 +634,7 @@ test("project discovery loading and failure never masquerade as an empty workspa
     project.id,
   );
   fail = true;
+  await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
   await page.getByRole("button", { name: "刷新作品列表", exact: true }).click();
   try {
     await expect(page.getByText("刷新作品…", { exact: true })).toBeVisible();
@@ -661,6 +661,7 @@ test("project discovery loading and failure never masquerade as an empty workspa
   await expect(
     page.getByRole("alert").filter({ hasText: "项目读取测试失败" }),
   ).not.toBeVisible();
+  await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
   await page
     .getByLabel("新建类型", { exact: true })
     .selectOption("three-float-v1");
@@ -843,7 +844,7 @@ WebGL2RenderingContext.prototype.getExtension = function(name) {
     data: { project_id: project.project.id, spec },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page
     .getByLabel("当前项目", { exact: true })
     .selectOption(project.project.id);
@@ -871,18 +872,23 @@ for (const template of ["title", "sdr-three"]) {
   }) => {
     test.setTimeout(120000);
     const { saved, call } = await setup(page, template);
+    await page.getByRole("button", { name: "作品", exact: true }).click();
+    await page.getByLabel("新建类型", { exact: true }).selectOption("remotion-sdr-v1");
+    await showExamples(page);
     await expect(
       page.getByRole("button", { name: "新建SDR 文字与图形", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "新建SDR 三维旋转几何", exact: true }),
     ).toBeVisible();
+    await page.getByLabel("新建类型", { exact: true }).selectOption("three-float-v1");
     await expect(
       page.getByRole("button", { name: "新建HDR 光能渐变", exact: true }),
     ).toBeVisible();
     await expect(
       page.getByRole("button", { name: "新建HDR 发光几何", exact: true }),
     ).toBeVisible();
+    await openPreview(page);
     const live = page.frameLocator("iframe[title='动画画面']");
     if (template === "title")
       await expect(
@@ -944,6 +950,7 @@ for (const template of ["title", "sdr-three"]) {
     expect(report.verification.scene_linear_master).toBe(false);
     expect(report.probe.streams[0].color_transfer).toBe("iec61966-2-1");
     // A source-family switch refreshes output constraints, not just its labels.
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
     await page
       .getByLabel("新建类型", { exact: true })
       .selectOption("three-float-v1");
@@ -956,9 +963,11 @@ for (const template of ["title", "sdr-three"]) {
       page.getByLabel("EXR 母版精度", { exact: true }),
     ).toBeVisible();
     await expect(video).toHaveValue("none");
+    await openPreview(page);
     await page
       .getByLabel("当前作品", { exact: true })
       .selectOption(`motion:${saved.record.id}`);
+    await openDelivery(page);
     await expect(video).toHaveValue("srgb");
     await expect(page.getByLabel("EXR 母版精度", { exact: true })).toHaveCount(
       0,
@@ -972,11 +981,12 @@ for (const engine of ["remotion-sdr-v1", "three-float-v1"]) {
   }) => {
     const project = await recoveryProject(page);
     await page.goto("/");
-    await page.getByRole("button", { name: "工作区", exact: true }).click();
+    await page.getByRole("button", { name: "代码", exact: true }).click();
     await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
     await expect(
       page.getByRole("button", { name: "新建HDR 光能渐变", exact: true }),
     ).not.toBeVisible();
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
     await page.getByLabel("新建类型", { exact: true }).selectOption(engine);
     const created = page.waitForResponse(
       (r) =>
@@ -988,6 +998,7 @@ for (const engine of ["remotion-sdr-v1", "three-float-v1"]) {
     expect(response.request().postDataJSON().template_id).toBeNull();
     const value = await response.json();
     expect(value.scene.engine).toBe(engine);
+    await page.locator("summary").filter({hasText:"源码设置"}).click();
     await expect(page.getByLabel("动画名称", { exact: true })).toHaveValue(
       engine === "remotion-sdr-v1" ? "空白 SDR 动画" : "空白浮点动画",
     );
@@ -1000,11 +1011,13 @@ for (const engine of ["remotion-sdr-v1", "three-float-v1"]) {
     );
     await openPreview(page);
     await page.getByLabel("动画名称", { exact: true }).fill("未保存的空白动画");
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
     await page.getByRole("button", { name: "新建作品", exact: true }).click();
     await expect(
       page.getByRole("dialog", { name: "保留当前动画草稿" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "继续编辑", exact: true }).click();
+    await openPreview(page);
     await expect(page.getByLabel("动画名称", { exact: true })).toHaveValue(
       "未保存的空白动画",
     );
@@ -1201,6 +1214,7 @@ test("chapter files share preview, save, validation and deletion recovery", asyn
   page,
 }) => {
   const { call, saved } = await setup(page, "title");
+  await page.locator("summary").filter({hasText:"源码设置"}).click();
   await page.getByRole("button", { name: "添加分章文件", exact: true }).click();
   await page.getByLabel("分章文件路径", { exact: true }).fill("../bad.tsx");
   await page.getByRole("button", { name: "添加文件", exact: true }).click();
@@ -1246,7 +1260,7 @@ test("chapter files share preview, save, validation and deletion recovery", asyn
     .selectOption("chapters/intro.tsx");
   await editCode(page, chapter.replace("第一章", "分章草稿"));
   await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "动画 TypeScript 代码", exact: true }),
   ).toContainText("分章草稿");
@@ -1280,6 +1294,7 @@ test("chapter-only external saves synchronize clean drafts and preserve local co
   page,
 }) => {
   const { call, saved } = await setup(page, "title");
+  await page.locator("summary").filter({hasText:"源码设置"}).click();
   const chapter =
     'import {AbsoluteFill} from "remotion"; export default function Chapter(){return <AbsoluteFill>外部章节</AbsoluteFill>;}';
   const external = await call<MotionReply>("update_motion_scene", {

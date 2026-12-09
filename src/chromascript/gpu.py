@@ -32,6 +32,7 @@ struct Uniforms {
     samples: u32,
     time_data: vec4<f32>,
     parameters: array<vec4<f32>, 24>,
+    frame_index: u32,
 };
 @group(0) @binding(0) var<uniform> settings: Uniforms;
 @group(0) @binding(1) var<storage, read_write> pixels: array<vec4<f32>>;
@@ -61,7 +62,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                         * (dims / settings.time_data.zw);
             let uv = vec2<f32>(pixel.x / dims.x, 1.0 - pixel.y / dims.y);
             let ctx = SceneContext(pixel, uv, dims, settings.time_data.x,
-                                   u32(settings.time_data.y), settings.seed, make_parameters());
+                                   settings.frame_index, settings.seed, make_parameters());
             // shade() returns scene-linear ACEScg, including literal RGB values.
             // Apply the selected ACES display/output transform only after rendering.
             let c = shade(ctx);
@@ -218,7 +219,7 @@ class Renderer:
                 layout=pipeline.get_bind_group_layout(0),
                 entries=[
                     {"binding": 0, "resource": {
-                        "buffer": self.uniform, "offset": slot * UNIFORM_STRIDE, "size": 432,
+                        "buffer": self.uniform, "offset": slot * UNIFORM_STRIDE, "size": 448,
                     }},
                     {"binding": 1, "resource": {
                         "buffer": self.output, "offset": slot * tile_bytes, "size": tile_bytes,
@@ -227,7 +228,9 @@ class Renderer:
             )
             for slot in range(TILE_BATCH_SIZE)
         ]
-        parameter_bytes = params.tobytes()
+        # Sequence in-points can exceed float32's exact integer range. Append
+        # a u32 for ctx.frame, retaining all existing uniform offsets/time_data.
+        parameters_and_frame = params.tobytes() + struct.pack("<I", frame)
         image = np.empty((settings.height, settings.width, 4), dtype=np.float32)
         tiles = (
             (x, y, min(settings.tile_size, settings.width - x),
@@ -257,7 +260,7 @@ class Renderer:
                     float(settings.height),
                 )
                 offset = slot * UNIFORM_STRIDE
-                uniforms[offset : offset + 432] = header + parameter_bytes
+                uniforms[offset : offset + 436] = header + parameters_and_frame
                 compute.set_bind_group(0, binds[slot])
                 compute.dispatch_workgroups(math.ceil(width / 8), math.ceil(height / 8))
             compute.end()

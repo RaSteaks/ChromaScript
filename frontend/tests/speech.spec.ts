@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 async function fixture(page: Page) {
@@ -61,7 +61,7 @@ async function fixture(page: Page) {
   });
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
-  await page.getByRole("button", { name: "项目音频", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await page.getByRole("button", { name: /^音频素材/ }).click();
   const form = page.getByRole("region", { name: "云端配音", exact: true });
   await expect(form.getByLabel("配音供应商", { exact: true })).toHaveValue("");
@@ -156,9 +156,9 @@ test("cloud speech providers, paid confirmation, assets and accessibility", asyn
     f.form.getByText("正在生成配音，请等待…", { exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
-  await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await expect(f.form.getByLabel("配音台词", { exact: true })).toHaveValue(
     "城市渐渐安静下来。",
   );

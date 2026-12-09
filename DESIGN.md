@@ -1,29 +1,40 @@
 ---
 {
+  "name": "ChromaScript",
+  "description": "色卡中性阶 · Neutral Ladder: a Chinese local procedural-picture NLE whose chrome is the ColorChecker neutral row.",
   "version": "alpha",
   "colors": {
-    "background": "#191B1E",
-    "surface": "#22252A",
-    "raised": "#2B2F35",
-    "border": "#3B4149",
-    "text": "#E3E6EB",
-    "muted": "#A9B1BC",
-    "success": "#91C7A5",
-    "warning": "#E6C184",
-    "danger": "#F1A3A3",
-    "focus": "#B3DDE8",
-    "scrollbar": "#66717F",
-    "primary": "#88BBC8",
-    "pickerLight": "#FFFFFF",
-    "pickerDark": "#000000",
+    "background": "#1C1C1C",
+    "surface": "#343434",
+    "raised": "#555555",
+    "border": "#555555",
+    "text": "#F3F3F2",
+    "muted": "#C8C8C8",
+    "success": "#469449",
+    "warning": "#E0A32E",
+    "danger": "#AF363C",
+    "focus": "#F3F3F2",
+    "scrollbar": "#7A7A79",
+    "primary": "#C8C8C8",
+    "pickerLight": "#F3F3F2",
+    "pickerDark": "#1C1C1C",
     "previewBackground": "#343434",
-    "previewChecker": "#353535"
+    "previewChecker": "#555555",
+    "clipWgsl": "#627A9D",
+    "clipThree": "#505BA6",
+    "clipReact": "#BB5695",
+    "clipPython": "#576C43",
+    "clipAudio": "#67BDAA",
+    "clipWave": "#C8C8C8",
+    "playhead": "#AF363C",
+    "timelineTrack": "#1C1C1C",
+    "neutral65": "#A0A0A0"
   },
   "typography": {
     "sans": {
       "fontFamily": "\"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif",
-      "fontSize": "14px",
-      "lineHeight": "1.6"
+      "fontSize": "12px",
+      "lineHeight": "1.45"
     },
     "mono": {
       "fontFamily": "\"SFMono-Regular\", Consolas, \"Liberation Mono\", monospace",
@@ -32,22 +43,24 @@
     }
   },
   "rounded": {
-    "DEFAULT": "6px",
-    "panel": "8px"
+    "DEFAULT": "2px",
+    "panel": "0px"
   },
   "spacing": {
+    "gutter": "2px",
     "xs": "4px",
+    "field": "6px",
     "sm": "8px",
-    "md": "12px",
-    "lg": "20px",
-    "xl": "28px"
+    "md": "8px",
+    "lg": "12px",
+    "xl": "16px"
   },
   "layers": {
     "preview": 600
   },
   "components": {
     "button": {
-      "height": "34px",
+      "height": "28px",
       "backgroundColor": "{colors.raised}",
       "textColor": "{colors.text}",
       "typography": "{typography.sans}",
@@ -58,24 +71,24 @@
       "textColor": "{colors.background}"
     },
     "input": {
-      "height": "34px",
-      "backgroundColor": "{colors.surface}",
+      "height": "28px",
+      "backgroundColor": "{colors.background}",
       "textColor": "{colors.text}"
     },
     "hint": {
       "textColor": "{colors.muted}"
     },
     "separator": {
-      "backgroundColor": "{colors.border}"
+      "backgroundColor": "{colors.background}"
     },
     "success": {
-      "textColor": "{colors.success}"
+      "textColor": "{colors.text}"
     },
     "warning": {
-      "textColor": "{colors.warning}"
+      "textColor": "{colors.text}"
     },
     "error": {
-      "textColor": "{colors.danger}"
+      "textColor": "{colors.text}"
     },
     "focusRing": {
       "backgroundColor": "{colors.focus}"
@@ -97,130 +110,158 @@
   }
 }
 ---
-# ChromaScript
+# Design System: ChromaScript
 
 ## Overview
-A professional Chinese procedural-image workstation, informed by a color-grading suite and a shader laboratory. The image is the primary surface. Its signature is the original ACES pixel readout beside a visibly separate display preview. Avoid marketing cards, decorative charts, and saturated chrome around the picture.
+
+**Creative North Star: "色卡中性阶 · Neutral Ladder"**
+
+The surround is an instrument, not a theme. ChromaScript is a local Chinese procedural-picture workstation laid out as one fixed NLE shell: a 40px top bar and a viewport-height frame in which six pages (作品/剪辑/代码/声音/交付/任务) swap. The picture is the only expressive surface; every piece of chrome is a grey taken from the ColorChecker neutral row, so the chrome never biases a colour judgement.
+
+Hue is a measurement, never decoration. It appears only as small square chart-patch swatches beside neutral text: engine identity, job/feedback state and the timeline playhead. Panels are flat, separated by 2px of exposed #1C1C1C ground, with square panel edges, compact 12px type and tabular mono figures. Original ACEScg values and display-rendered previews are always labelled as different things.
+
+**Key Characteristics:**
+- Six neutral-row greys plus one sub-chart well; no tinted chrome.
+- Hue only as 6–7px square patches next to a text label.
+- Live six-patch monitor-surround ladder in the top bar.
+- Viewport-height frame on desktop; each pane scrolls itself.
+- 2px dark gaps, square panel edges, 2px control corners.
+- 12px Chinese system sans for UI, tabular mono for numbers, paths, code and timecode.
 
 ## Colors
-The JSON-compatible YAML frontmatter is the token source of truth. scripts/design_tokens.py generates frontend/src/tokens.css and verifies drift with --check. Neutral gray surrounds the preview; the restrained cyan accent identifies actions and focus. Status always includes text.
+
+A ColorChecker neutral ladder with a handful of chart-patch hues held to swatch size.
+
+### Primary
+- **N8 Patch** (`colors.primary`): primary-button fill, links, selection highlight, timeline drop marker, range-slider accent. Primary text on it is the sub-chart well.
+
+### Tertiary (chart-patch swatches; never fills, never text)
+- **Engine patches** (`clipWgsl`, `clipThree`, `clipReact`, `clipPython`, `clipAudio`): engine identity for WGSL, Three.js, React SDR, Python and audio, shown as a 6px square before the engine name in the media pool, inspector, clip meta, work browser and delivery summaries.
+- **State patches** (`success`, `warning`, `danger`): job, save and feedback state squares (queued/interrupted/pending/dirty = warning; completed/resolved/verified = success; failed/error/invalid = danger; running/claimed = white 9.5).
+- **Playhead** (`colors.playhead`, chart red): timeline playhead line and its triangular cap, in/out range and ruler marks.
+
+### Neutral
+- **White 9.5** (`text`, `focus`, `pickerLight`): body text, 2px focus outline, selected-clip border, active-tab underline.
+- **N8** (`muted`): secondary text, labels, hints, waveform.
+- **N6.5** (`neutral65`): empty-state patch and ladder step.
+- **N5** (`scrollbar`): scrollbar thumb, input hover border, clip outline, agent popover edge.
+- **N3.5** (`raised`, `border`, `previewChecker`): field borders, hover/selected button fill, idle clip body, alpha checker.
+- **Black 2** (`surface`, `previewBackground`): panels, toolbars, page headings, default monitor surround.
+- **Sub-chart well** (`background`, `timelineTrack`, `pickerDark`): field wells, top bar, track lanes, splitter gutters.
+
+### Named Rules
+White 9.5 text on the well, panel and raised control measures 15.35:1, 11.21:1 and 6.71:1. N8 text on the well and panel measures 10.19:1 and 7.44:1. Raised controls use white 9.5 text.
+
+**The Neutral Row Rule.** Every chrome grey is one of the six neutral-row patches or the sub-chart well. A new surface reuses an existing token; it never mixes a new grey or tints a neutral.
+
+**The Patch Rule.** Hue appears only as a small square patch (6–7px, square corners) beside a text label that carries the meaning. State is never a coloured side bar, coloured text, a tinted background or a pill.
+
+**The Surround Rule.** The six ladder patches change only `--monitor-surround` (program monitor, code previews, motion surfaces). Controls, captions and measurements keep fixed contrasting grounds.
 
 ## Typography
-Use local Chinese system fonts and fixed-width numerals/code; no remote font requests. Body 14px and utility 12px. Keep technical units visible.
+
+**Body Font:** `typography.sans` (PingFang SC, Microsoft YaHei, system-ui), local only.
+**Mono Font:** `typography.mono` (SFMono-Regular, Consolas, Liberation Mono), with tabular figures everywhere.
+
+**Character:** A dense instrument voice. Chinese system sans for labels, mono for every number a creator compares (timecode, frame counts, dimensions, rates, revisions, paths, code).
+
+### Hierarchy
+- **Wordmark** (650, 15px, -0.045em): "ChromaScript" in the top bar only.
+- **Title** (600, 12–13px): page, panel and modal headings (节目监视器, 片段, 整片交付).
+- **Body / control** (400, 12px, 1.45): root size; buttons, fields, notices.
+- **Label** (11px, N8): field labels, top-bar status, agent trigger, table headers (500).
+- **Micro** (10px): clip meta and timeline corner; compact labels use 11px.
+
+### Named Rules
+**The Visible Units Rule.** Technical values keep their units and identifiers ("1920 × 1080 · 30/1 fps", "sRGB 显示预览 · ACES 2.0") in mono or beside the figure. Never round away rational rates.
 
 ## Layout
-A five-stage strip is the workflow signature: choose a work → edit and preview → sound → configure delivery → jobs and artifacts. The selected project, scene and save state share one line above it. On wide windows each stage is a single line with its name on the left and live state on the right; from 1200px down the state stacks under the name. Stage numbers express real order; stages are freely revisitable views, not a locked wizard. The strip already names the stage, so the stage heading is a compact row: heading and the stage action. Repeated instructions are omitted; empty states retain a short next step.
 
-The global topbar wraps its brand, navigation and engine status according to available width, including just above the 560px compact breakpoint. Navigation stays together and engine status remains right aligned; long device names wrap within the header without clipping text or shrinking the connection indicator. The compact layout retains its existing spacing and full-width navigation. Reuse existing tokens; regenerate/check tokens.css from the unchanged frontmatter.
+**Shell.** Desktop (≥901px) is a `100dvh` column with `overflow: hidden`: the 40px top bar (wordmark, monitor ladder, project select with folder action, page tabs, save-state chip, Agent queue trigger, engine status, MCP 接口), a page frame with fixed bottom-right notifications. The document never scrolls; each pane scrolls inside itself. 剪辑 opens by default; Shift+1…6 switch pages.
 
-Desktop: one WorkspaceLibrary owns the project and work pickers, new-work engine selector and optional examples above the common workflow. All engines use source on the left and preview/timeline on the right, with canvas/time and engine-specific parameters beneath the picture. The columns share a 1.15:1 ratio and stack below 900px. Native selectors retain OS popup ownership; the library wraps below 900px and stacks below 560px. Delivery and results retain their engine-specific controls inside the same named stages, using the same project context. On windows shorter than 760px, the delivery review/action bar stays in normal document flow so it cannot obscure keyboard-focused fields. No page-height lock or nested document scroller is added.
+**剪辑 (NLE).** Toolbar with 28px controls grouped by seams (save and revision, history, edit tools, zoom and fit, raster and rate, then 交付整片) above a three-column upper area: media pool (240px) | program monitor | clip inspector (340px), divided by 2px dark gaps with 6px splitter targets that persist locally. A matching horizontal splitter sits above the timeline, capped at `min(300px, 42vh)`. 56px video lanes carry visible, zoom-sampled sRGB filmstrips and an opaque label bar. Narrow clips retain the neutral body. Audio lanes keep their waveform; the footer opens 快捷键 help. The inspector scrolls clip properties, time and feedback history above the pinned composer.
+
+**交付.** Two panes: a target rail (`clamp(174px, 16vw, 240px)`; 整片序列 plus single works) and the selected delivery form. Desktop delivery fields use a label column (`minmax(62px, 8em)`) beside an 18rem control; the review footer stays in flow below the scrolling settings. Animation export keeps its two-column format | destination-and-budget layout.
+
+**代码 / 任务 / 声音.** Each page starts with the shared 36px heading row. The title and context sit on the left, with save or pagination on the right. Below it, editor/preview and job list/detail sit side by side with 2px of exposed frame ground.
+
+**Responsive.** 901–1180px tightens top-bar padding and ladder width; 901–1200px collapses jobs and delivery forms to fewer columns. At ≤900px the frame releases: the top bar wraps, page tabs move to a full-width row, panels stack in document flow, splitters hide, the pool caps at 360px and the inspector flows at its full content height. ≤560px compacts the transport and stacks two-column forms.
+
+**Spacing.** Panel padding is 8px. Field groups use 6–8px, sections use 12–16px, and headings occupy 36px.
 
 ## Elevation & Depth
-Flat panels with fine borders. Modal dialogs alone use a restrained shadow and an inert backdrop.
+
+Flat by default. Depth is tonal: sub-chart well below black 2 panels below N3.5 hover/selected fills, separated by 2px of exposed #1C1C1C ground. One shadow exists: native modal dialogs (`box-shadow: 0 20px 80px #0006`) over an 80% sub-chart backdrop. The expanded preview uses the `layers.preview` stacking layer, not a shadow. The ladder's selected patch uses a 2px inset seam plus a white 9.5 bar, a selection mark rather than elevation.
+
+**Panel separation.** Square #343434 panels sit on #1C1C1C ground. Splitters use the dark gap with an expanded pointer target. Lists, code and timeline lanes are recessed.
 
 ## Shapes
-6px controls and 8px preview frames. No ornamental pill cards.
+
+Panels, page tabs, monitors, dialogs and swatches have square corners (`rounded.panel`). Buttons and fields use 2px (`rounded.DEFAULT`); timeline clips and keycaps use 2px. Swatches are square patches, including the connection indicator. The only circle is the colour-picker plane marker.
 
 ## Components
-The existing native project pickers in both workspaces share `projects.ts` to read every API page before replacing the displayed list. Keep the established select styling and selection/draft guards; a later-page failure preserves the previous complete list. No visual tokens change.
 
-PreviewPanel in components.tsx owns the shared expanded-preview modal variant for native and animation viewers. “大屏查看” expands the same mounted media and playback controls to the viewport; “退出大屏” and Escape restore its inline layout and trigger focus. Keep the neutral image surround, existing Button/Notice/spacing/type roles, and contain the picture without cropping. In this variant the section itself provides modal focus containment, inert sibling branches and document scroll locking so opaque iframes and audio clocks are never reparented or remounted. Its header stays reachable on short/narrow screens; only the expanded viewer scrolls while open. The layers.preview extension generates --layer-preview through scripts/design_tokens.py; native Modal dialogs retain the browser top layer. Live WGSL and float-animation rasters fit 1280×720 landscape or 720×1280 portrait (square: 720×720), without upscaling small sources. SDR DOM previews rerender to the available viewport. Original color/alpha, source dimensions, rational time and final delivery settings remain separate from this viewing budget. The expanded media plane alone grows into remaining height; transport rows use intrinsic height, never a percentage flex-basis. On desktop, PreviewTimeline places playback/stepping, the seek slider and display/recompile tools in one compact row. Narrow views use two rows while retaining native labels, keyboard access and touch targets. The status reserves one text line; optional color/precision guidance lives in a collapsed “预览说明” disclosure. Audio monitoring remains accessible without stretching the transport. At 1440×1000, 1512×760 and 1024×700, animation media should occupy more than 70% of viewer height; desktop timeline height stays at or below 48px. No media remount, source raster, color transform or playback-clock change is permitted.
+### Buttons
+- **Shape:** 2px corners, 28px minimum height, 12px text, 6px icon gap; 14px icons in 28px tool buttons. Repeated tools use accessible icon buttons; consequential actions pair an icon with their verb.
+- **Default:** N3.5 for controls and transparent for toolbar tools; hover fills N3.5 with an N3.5 border and promotes muted text to white 9.5; active fills N3.5.
+- **Primary:** N8 fill, sub-chart text, white 9.5 border, weight 650; hover fills white 9.5.
+- **Selected / active tool:** white 9.5 outline and a 1px inner sub-chart gap.
+- Buttons keep their dimensions while pending; disabled text uses N8 on black 2.
 
-MotionStorageEstimate owns the read-only disk budget inside animation export, below DeliveryDestination. Reuse section-heading, Button, Notice, specification-summary and the native technical-note disclosure. Show uncompressed EXR size separately from the destination budget and observed free space; separate volumes show workspace space independently. Existing palette/type/spacing tokens remain unchanged; regenerate/check tokens.css together. Keep loading/status geometry reserved, wrap narrow summary values, and never present compressed size as known.
+### Chips
+- **Engine and state chips:** inline text preceded by a 6px square `--patch`; 2px corners and square patch markers. Timeline clips show engine chip, feedback state chip (等待/处理中/已修改/未采纳, "· 已送达") and "新修订".
+- **Save chip:** "无未保存修改" / dirty state after a 1px seam in the top bar; dirty uses the warning patch.
 
-ProjectAudio owns one shared “项目音频” dialog for native and animation workspaces. Reuse Button, Field, Modal, Notice and native selects/file/audio controls. Two-column timing/gain fields collapse to one below 560px; bounded asset pages show five native audio players, without autoplay. The existing dark neutral palette, spacing, mono/sans typography and focus roles remain unchanged. Regenerate/check tokens.css from the unchanged frontmatter. Timeline editing is explicit and revision checked, separate from source audition. PreviewAudio owns synchronized saved-track monitoring for both live WGSL and animation previews, with a native 0–100% volume slider, speaker state icon and fixed-width percentage below playback. Zero means mute; the slider reuses existing focus and primary tokens and fits narrow previews. Keep shared Button retry actions and Notice errors. Use existing tokens; no palette or layout redesign.
+### Inputs / Fields
+- **Style:** sub-chart well, 1px N3.5 border, 2px corners, 28px height; hover border N5. Native selects keep OS popups and draw a two-gradient chevron.
+- **Focus:** 2px white 9.5 outline, inset (-2px).
+- **Invalid:** danger patch before the label; hint text below.
 
-SpeechGenerator extends ProjectAudio's retained materials view with an explicit OpenAI/OpenRouter native provider select, script/name/directions, read-only model and provider-specific voice control. Use Field/Textarea/Button/Notice and the shared billable-confirmation Modal. Two-column metadata stacks below 560px; scripts retain sufficient fixed rows, paths/request identifiers wrap, and the document keeps natural scrolling. Key presence is local/unverified; keys remain backend-only. Pending and uncertain outcomes retain the original request identity, and result checks are read-only. Generated assets retain native audition and explicit timeline addition, labelled AI 生成配音. SoundWorkspace separately tracks speech drafts so the timeline tab never claims an unsaved timeline for a script edit. Palette, type and spacing tokens remain unchanged; regenerate/check tokens.css.
+### Navigation
+- **Page tabs:** full-height, square, N8 text; current page uses `aria-current`, white 9.5 text, black 2 fill and a 2px white 9.5 underline. Narrow views make them one equal-width row.
 
-App owns the single “工作区”, shared project selection, save action and WorkflowNav. WorkspaceLibrary merges existing WGSL and motion records without rewriting stored revisions; motion results use bounded pages and pin the selected off-page record. “新建类型” offers WGSL, Three.js float HDR/SDR and React SDR; “新建作品” opens its source in the common editor stage. CodeEditor uses locally bundled CodeMirror for all sources; WGSL has no misleading JavaScript grammar. PreviewTimeline shares explicit play/pause, first/previous/next-frame actions and a native integer-frame slider; each adapter retains its exact rational frame rate. Hidden adapters preserve drafts and stop playback. Project changes guard both visible and hidden drafts; replacing a work within an adapter retains its existing discard/conflict protection. The save button occupies the common stage heading. Existing palette, spacing and typography tokens remain unchanged; regenerate/check tokens.css.
+### Monitor Ladder (signature)
+Six 24px radio targets (白 9.5, N8, N6.5, N5, N3.5, 黑 2) labelled "监视器背景", each painting a 12×14px patch inside sub-chart borders. The choice persists in localStorage and drives `--monitor-surround` around the program monitor, code previews and motion surfaces (4px surround border). Default is 黑 2.
 
-MotionPreview owns sandboxed Three.js RGBA32F candidates and the last working picture. HDR three-float-v1 factories coexist with SDR remotion-sdr-v1 React/DOM/ThreeCanvas compositions. The shared “新建作品” action uses the selected engine; all examples remain under the native “示例模板（可选）” disclosure. Creation reuses Button/Field tokens without new visual values. Historical SDR records open without rewriting revisions. Compile/runtime/float-capability errors retain the last picture; hidden views pause playback. A generated shader from the pinned OCIO ACES SDR transform produces sRGB display copies without altering the float target. MotionWorkbench's export area reuses Field/native selects for EXR Half/Float and HDR PQ/HLG or SDR sRGB/Rec.709 video; discovery owns options and unavailable encoders. Delivery selection never changes preview colors. Engine-specific discovery hides EXR fields for SDR source and resets incompatible outputs on source changes; all sources retain playback and draft/recovery controls. ProRes 422 HQ adds a ProRes encoder Field (native select: software prores_ks / hardware Apple ProRes engine) directly below the video output; its hint states the export-page device detection and an invalid Field marks an unavailable selection, reusing existing Field tokens. Result actions expose the master ZIP, HDR video and verification report, with a separately labeled sRGB thumbnail. DeliveryDestination's animation variant describes source/EXR/HDR bundles. All visual roles use existing generated tokens; no new palette or spacing values. Drafts, revision conflicts and jobs survive navigation.
+### Agent Feedback Queue (signature)
+The top-bar trigger reads "Agent · N 等待 · N 处理中" (or 读取失败 / —). It opens a native popover "项目反馈" (black 2, N5 edge, ≤360px, ≤60dvh, scrolls) grouping all claimed and pending requests above the latest 20 completed requests. Each row shows the clip and engine patch, state, relative update time, message excerpt and agent note. Selecting a row seeks to its attached frame. The footer opens MCP setup. The inspector's "反馈给 Agent" form sends per-clip feedback with an optional current frame.
 
-Animation discovery reserves the existing status line for loading feedback and uses Notice for actionable service/retry errors. Keep successfully loaded projects visible during partial discovery failure; show the project-creation empty state only after a confirmed empty project response. These recovery states reuse the existing controls and generated tokens, without introducing new visual values.
+### Program Monitor and Labelling
+Heading row "节目监视器" with mono raster/rate. The picture is contained in the surround; the caption names the engine and the display transform ("sRGB 显示预览 · ACES 2.0", "SDR 网页截图 · sRGB") and provides a labelled information control explaining where original values live ("原始 ACEScg 数值保存在浮点 EXR 母版" or the 代码 page). The source-frame number shares the caption, and the speaker fader sits in the transport row. The monitor shows the top enabled clip; offline rendering owns linear compositing. Gaps show a neutral "viewer-gap" label.
 
-External animation saves update the current editor automatically through revision reads; no additional refresh control is introduced. The shared status line acknowledges an accepted external revision without moving focus. Notice beside the code actions owns persistent draft-conflict and synchronization-error feedback; copy/reload and the existing connection control retain their established Button/Modal behavior. Updates preserve the editor instance and preview surface geometry. Reuse the existing semantic, spacing and typography tokens; regenerate and check tokens.css from the unchanged frontmatter.
+### Timeline
+Sub-chart lanes; clips are N3.5 bodies with an N5 outline and 2px corners. The selected clip has a 1px white 9.5 outline separated from the picture by a 1px dark inner gap; audio clips start with the audio patch. The chart-red playhead is a 1px line with a triangular cap; the drop marker is a 2px N8 line.
 
-ColorWorkflow owns the shared read-only color explanation beside preview settings and delivery specifications. Code generation and internal processing are fixed linear ACEScg/AP1; the browser always uses the ACES 2.0 sRGB view, independently of user-selected delivery gamut/gamma. Reuse the section-heading, frame-settings, specification-summary and technical-note patterns with existing generated spacing/type tokens. Parameter storage labels explicitly describe parameter RGB only; the shader receives ACEScg. No input/work-space dropdown is introduced. This copy-only extension adds no visual tokens; regenerate and check tokens.css against the unchanged frontmatter.
+### Notices
+Global messages stack at the bottom-right of the viewport. Status toasts disappear after four seconds of unpaused time. Hover or keyboard focus pauses the timer. Errors have a close button and stay visible until dismissed or resolved. Field validation stays with its control. The top bar owns the connection patch and reconnect action.
 
-The preview opens in live draft mode. Its inspector owns the full canvas specification form, below the scene parameters: size preset, width, height, rational frame rate, frame count, final-render sampling and start timecode. Delivery reuses those controlled values in a read-only summary with a return-to-preview action. Both sections reuse Field, Button and the generated spacing, border and typography tokens; only one canvas form exists. Its segmented control shares Button states with stored keyframes and motion review. Play/pause, a native keyboard-operable timeline and the current-frame input sit below the existing fixed media surface. Low-resolution dimensions, single sampling and stale/error feedback remain visible in a reserved status row. Live images share the same contained geometry and alpha checkerboard as stored previews; `colors.previewBackground` and `colors.previewChecker` generate the shared media tokens. Original pixel readouts remain unavailable for transient proxies; the readout lays R, G, B and A out as one row with each value beside its letter. No animation starts without Play, and hidden views stop preview work. Stored motion preview accepts only verified sRGB video; the unavailable control explains that legacy or other-Gamma video needs a newly generated sRGB preview. Reuse the existing Button and title pattern without new tokens.
-
-ColorField owns scene color selection through the shared Modal, Field, Button and Notice. Its primary control is an ACES-rendered color swatch opening an OKLCH lightness/chroma plane and native hue/lightness/chroma sliders. Hatched areas mark colors beyond sRGB; text explains chroma reduction at fixed lightness and hue. Original/new swatches are separate from stored RGB, and the RGB editor is a native advanced disclosure. The palette is the only expressive color surface. `colorPickerMarker` adapts its light foreground and dark background roles to a ring and outer outline, leaving the selected color visible through the center. `colors.pickerLight` / `colors.pickerDark` generate `--color-pickerLight` / `--color-pickerDark` for these roles; all other picker chrome reuses existing semantic and spacing tokens.
-
-Shared Button, Field, Textarea, Modal, Notice and Search own their states. WorkflowNav owns the named stage strip; active stage uses an underline and explicit aria-current. Each stage has one heading and a clear next action. Delivery review shows actual values; only a successful submission navigates to jobs. Code remains visible beside the preview in the shared editing stage. DeliveryEditor owns each user-defined output target and reuses native selects through Field. The core delivery capability matrix owns dropdown options, compatibility and normalization; no preset is selected in the workbench. Native selects intentionally retain OS popup ownership. Buttons preserve dimensions while pending. Code editing remains available without a GPU preview. Scrollbar tokens apply globally. Visible keyboard focus and reduced-motion support are required.
-
-
-Master-first animation delivery: new blank animations use the float engine; SDR remains explicitly selectable. Final output defaults to ACEScg Float32 ZIP masters only and 2×2 spatial supersampling, with 1×1 and 4×4 alternatives; the low-resolution preview stays single-sampled. MotionWorkbench owns editable positive-integer custom dimensions/frame count and a rational numerator/denominator text field alongside rate presets. GPU, memory and codec limitations fail explicitly. Use existing Field, Button, Modal and Notice tokens; no new visual tokens. Regenerate/check tokens.css from the unchanged frontmatter.
-
-MotionWorkbench distinguishes measured float-pipeline verification from revision-bound source-color review. An optional shared Modal records reviewer and evidence against the revision captured when opened; conflicts retain form text, and cancellation changes no review. A saved review is an explicit attestation, not automatic shader certification. Unreviewed shaders remain usable. Dirty/new revisions show unreviewed; job results show the frozen review and independent native video tag verification.
-
-Both animation engines stage intermediate frames, bundler outputs, encoder files and final output on the selected export volume. Workspace keeps task metadata/logs; system browser temporary profiles may remain local. Missing/replaced volume fails rather than falling back locally. DeliveryDestination explains direct external-disk writing. Master-mode float recovery retains verified EXRs; video-only and SDR rerender on retry.
-
-Mandatory exact video-tag policy supersedes the earlier MOV declaration-only workflow described in historical sections: all standard display video output must have native gamut and transfer tags matching actual pixel encoding. Default SDR is Rec.709/sRGB. Pure Gamma 2.4/2.6 and legacy AP1/ACEScct video remain visible but disabled with a reason, across all containers, CLI/MCP and legacy presets. Comments and unspecified tags cannot satisfy the requirement. EXR scene encodings and DPX numeric Gamma remain available. Missing/mismatched actual codec tags or MOV/MP4 colr prevents publication.
+### Retained component rules
+- **PreviewPanel** (components.tsx) owns the shared expanded viewer: "大屏查看" expands the same mounted media and controls to the viewport on `layers.preview`; "退出大屏" and Escape restore the inline layout and return focus. It provides focus containment, inert siblings and scroll locking without reparenting iframes or audio. The picture is contained without cropping; transport rows keep intrinsic height (one desktop row ≤48px, two narrow rows), and optional guidance lives in a collapsed "预览说明".
+- **PreviewTimeline** shares play/pause, first/previous/next-frame and a native integer-frame slider; each adapter keeps its exact rational rate. No playback starts without Play, and hidden views stop.
+- **ProjectAudio** owns the shared "项目音频" dialog (Button/Field/Modal/Notice, native audio without autoplay; two columns collapse below 560px). **PreviewAudio** gives a native 0–100% volume slider with a fixed-width percentage. **SpeechGenerator** adds provider/voice controls inside it with the billable-confirmation Modal; generated assets are labelled "AI 生成配音".
+- **projects.ts** reads every API page before replacing a project list; a later-page failure keeps the previous complete list.
+- **WorkspaceLibrary** lives on 作品 (work browser table, first-frame thumbnail and outlined current row) and as a compact label-beside-select picker in the 代码 heading. The table sorts the complete work inventory by name or update time. Focused rows open with Enter, and the actions cell opens code or duplicates a work. Source and canvas disclosures beside the preview remember their state locally.
+- **CodeEditor** uses locally bundled CodeMirror for every source; WGSL gets no JavaScript grammar.
+- **ColorField** opens an OKLCH plane with hatched out-of-sRGB areas; `colorPickerMarker` is a ring of pickerLight with a pickerDark outline. The palette is the one expressive colour control.
+- **ColorWorkflow** is a collapsed read-only disclosure: generation is linear ACEScg/AP1, and the browser always shows the ACES 2.0 sRGB view, independent of delivery choices.
+- **DeliveryEditor / DeliveryDestination / ExportFolders / MotionStorageEstimate / MotionOutputReview** reuse Field, native selects, Button and Notice. Unavailable gamut/gamma/codec combinations stay visible but disabled with a reason, and only verified tag combinations are offered. Paths are mono and editable. Estimates never present a compressed size as known.
+- **JobElapsed** shows "用时 HH:MM:SS" in mono muted text (a dash while queued) as `role=timer` with `aria-live=off`.
+- **Shortcuts and motion.** The timeline footer and the global ? key open grouped keyboard help. Icon buttons show labelled hover/focus tooltips. Hover, press, popover, toast and new-revision feedback use 140ms ease-out. Reduced-motion mode removes these transitions.
+- **Disclosures** use a 6px border-drawn chevron, never emoji or glyph arrows.
 
 ## Do's and Don'ts
-Float animation deliveries in master mode retain one EXR sequence on the selected export volume. The existing native master-download link is labeled “下载 ACEScg 母版 ZIP”; a panel-description states that ZIP is generated on download without occupying the export disk and interrupted downloads restart. Keep the link native so a large archive is never buffered in the React application. Reuse the existing action row, Button/link states and generated tokens; regenerate and check tokens.css from the unchanged frontmatter.
 
-DeliveryDestination owns one full-width parent-directory field above the format editor. ExportFolders owns the shared “选择文件夹” and “打开导出文件夹” actions for both renderers and sequence copies. Reuse Field, Button and Notice with the existing neutral surface, mono paths and generated spacing/border/focus tokens. The system picker replaces the permitted-roots disclosure; manual absolute paths remain editable. Selection/cancellation/error states retain the draft, keep button geometry stable and block submission until selection finishes. Completed exports show an open-folder button beside the copyable path; open failures remain local to that action. Each delivery creates a scene-named task folder containing frozen source, an sRGB thumbnail and outputs. No new palette or token values are introduced; regenerate and check tokens.css from the existing frontmatter.
+### Do:
+- **Do** take every grey from the neutral-row tokens and regenerate/check `tokens.css` with `scripts/design_tokens.py` whenever the frontmatter changes.
+- **Do** mark engine, state and playhead with a square patch beside text.
+- **Do** keep desktop pages inside the viewport frame with per-pane scrolling, and let ≤900px stack in document flow.
+- **Do** label display-rendered previews by their transform and say where original ACEScg values live.
+- **Do** show actual measured values and verified format combinations; keep unavailable options visible with a reason.
+- **Do** keep visible 2px focus outlines, native selects and reduced-motion support.
 
-Output color space and transfer function / Gamma use separate full-width native selects in DeliveryEditor. Gamut and transfer remain independent; P3-D65 plus sRGB is Display P3, and a gamut change preserves a compatible transfer. Read-only Color Space Tag and Gamma Tag fields describe the actual output without another conversion. Videos require exact native tags: Gamma 2.4/2.6 and legacy AP1/ACEScct video remain visible but disabled with reasons, including MOV. Missing identifiers, comments or unspecified tags cannot certify these combinations. Default SDR is Rec.709/sRGB; Gamma 2.2, PQ and HLG remain available where actual container/codec tests pass. Current MXF writing drops sRGB transfer and disables that combination. EXR scene encodings and DPX numeric Gamma retain their image workflows. Target display luminance remains fixed by the actual ACES view (100 cd/m² SDR, 1000 cd/m² HDR, none for scene encodings). Changing transfer never selects a DCI white point or a different viewing luminance. Existing Field/native-select and generated tokens own all controls.
-
-Show actual values, verified format combinations, and persistent errors. Distinguish original ACEScg data from sRGB preview. Preserve drafts on errors and detect revision conflicts. Do not fabricate timing estimates or output verification. Display HDR viewing limitations beside controls where relevant.
-
-Gamut, gamma and data-level lists retain visible disabled options with explicit reasons. A menu with multiple entries stays expandable even when only one is available; a true single-entry control stays disabled. Use P3-D65 and BT.2020 / Rec.2020 names; distinguish AP1 log ACEScct from linear ACEScg. Data levels use Auto, Video (Limited) and Full as in Resolve. Auto is the default and displays its resolved range beside the control; jobs freeze that concrete range. ProRes types spell out 422 HQ, 422 LT and 422 Proxy, without changing the independently reported encoder precision. Scene-log and scene-linear encodings both show no display peak luminance.
-
-MotionSourceEditor extends the animation code surface with a native source-file select and existing Button actions for adding/removing chapter modules. Reuse Field, Modal and the existing editor geometry; retain the established neutral palette, Chinese sans labels and mono code. File selection changes only the displayed source, while all chapters share the parent revision-safe draft and preview. No new visual tokens; regenerate/check tokens.css from the unchanged frontmatter.
-
-
-MotionWorkbench adds an explicit “导出模式” native select: “保留 EXR 母版” (unchanged default) or “仅视频”. Video-only hides EXR precision, keeps a compatible selected video or selects an available video, and excludes the master-only video choice. Toggling back restores the last chosen EXR depth. Preview, source drafts and saved revisions are unaffected. Discovery advertises video_only; older services cannot offer the mode. MotionStorageEstimate and DeliveryDestination describe the selected outputs accurately: video-only writes no EXR, retains at most one transient float transport per producer on the destination, encodes each frame once, and uses a content-dependent compressed video estimate rather than a full raw sequence. Interruptions require an explicit restart from frame zero; already-published bundles recover without rendering. Reuse Field/native select, Notice, specification-summary and existing palette/type/spacing tokens; regenerate/check tokens.css with unchanged frontmatter.
-
-Animation output discovery includes Apple ProRes 422 HQ · MOV with explicit sRGB/PQ/HLG labels. SDR sources expose only its sRGB variant. Missing prores_ks keeps the option visible with an unavailable reason; a selected ProRes transfer survives master/video-only toggles. Existing native select layout, tokens, source precision labels and even-dimension policy remain applicable. ProRes video storage uses a compressed HQ macroblock target without percentage margins; the budget must not treat the compressed movie as an uncompressed frame sequence. Encoding quality is independent of this planning estimate.
-
-Native linear animation colors: MotionWorkbench reuses Field/native selects, Button, Notice and frame-settings for the current source-space description, target-space selector and explicit “升级色彩管线” action. Missing source metadata means legacy Rec.709; new blank float content defaults to linear BT.2020; AP1 and AP0 are native alternatives. Upgrade requires a saved draft, creates a revision and preserves arbitrary old source in editable background layers; the “编辑图层” select shares MotionSourceEditor without losing drafts. Explain independent layer depth and no automatic saturation expansion. Display/PQ encoding remains an exit operation. Keep all palette/type/spacing tokens unchanged and regenerate/check tokens.css.
-
-
-Low-resolution HDR animation preview: MotionPreview owns the existing Field/native “预览显示” selector (自动 HDR / sRGB SDR), status row, timeline and PreviewPanel. Auto targets wide-gamut float scenes only when HDR video display and actual HEVC decode/MSE support are reported. The opaque source iframe remains network/media-disabled and answers requested float captures; the parent mounts native video over the unchanged canvas. Local encode_motion_hdr_preview is shared by HTTP/MCP/CLI, accepts bounded chunks (up to 64 frames and 192 MiB), including GPU-packed P010 PQ and verifies PQ/HEVC 10-bit pixels/tags. Preview uses even rasters up to 1280x720 (orientation-aware), every frame at the original rational project rate; no revision, job or artifact is created. Alpha composites black in scene-linear light before one ACES PQ output transform; masters remain unchanged. Buffer ahead is bounded, consumed ranges evicted, out-of-buffer seeks coalesce to the latest target without invalidating the immutable source recipe, pause/hidden views stop generating new background chunks, and replacement/unmount releases media and requests. Playback remains explicit through Play; buffering suspends soundtrack monitoring. Decode/encode failures preserve canvas and source, explain sRGB fallback and offer the existing recompile retry. Device capability is not physical HDR certification. Reuse existing palette/type/spacing tokens, regenerate/check tokens.css with unchanged frontmatter; no new visual token values.
-
-Safari HDR compatibility: treat video-dynamic-range as unsupported when both high and standard queries are false; only then fall back to dynamic-range: high. A recognized SDR video plane remains authoritative. HEVC/MSE and the encoded PQ profile are independently checked. Listen to both display-query families, show distinct display/codec/raster fallback reasons, and label buffering separately from sRGB. Sandbox frame replies already yield asynchronously, so do not add a vsync wait for every captured sample.
-
-720p HDR playback retains every source frame and the exact project rate. GPU OCIO renders the linear black composite once into PQ and packs 10-bit limited-range P010 with top-left chroma. Transferable buffers and an authenticated binary adapter avoid float/Base64 copies. Hardware encoding is accepted only after actual Main10 output verification; software fallback preserves dimensions and rate. SPS/container tags, decoded frame count and rational timing are checked. One strict decode replaces redundant decoding. Bounded capture/encode tasks retain two seconds of startup/rebuffer protection and consumed-range eviction. Paused seeks render one sharp frame, then may prefetch two neighbours at idle priority. Source edits and unmount invalidate pending work; buffering preserves Pause/SDR controls. Reuse existing Field/status/PreviewPanel and unchanged generated visual tokens.
-
-HDR streaming reuses one idle-expiring native encoder. Each returned chunk starts with a forced keyframe and passes independent strict decoding; internal drain pictures never reach the player. Actual chunk start timestamps are offset onto the project clock. The process expires after 15 idle seconds and closes with the daemon. GPU capture is a bounded cancellable batch, yielding between short groups, and uses transferable buffers.
-
-
-Animation ACEScct intermediate and measured storage: MotionWorkbench adds only prores-4444-acescct for float sources, opaque native Apple VideoToolbox/P416/verified 12-bit MOV. The existing export mode and EXR defaults remain; preview is independent. This narrow declared-scene contract permits colr 2/2/1 only with an exact AP1/D60 ACEScct declaration, no display view and limited-range packing. It is neither a standardized ACES archive nor automatic Resolve color recognition. Other output tag gates remain strict. Unsupported backends remain visible with reasons, without XQ or 10-bit fallback.
-
-MotionStorageEstimate preserves Field/Button/Notice and specification-summary styling. It shows estimated final size, phase-based peak disk occupancy, actual free space, and known unmeasured components. No percentage reserve or largest-sample extrapolation is allowed. Quick read-only estimates keep the 300 ms debounce. The explicit 采样估算/取消采样 flow uses the current full draft without saving it, runs at most one cancellable task per workspace, and reports progress. Measured means extrapolate EXR/ProRes sizes; source/files/layers/color/time/output changes immediately invalidate samples and cancel superseded work, whereas name-only changes do not. Old replies never replace current content. Matching completed samples can be submitted as storage_estimate_id; the server revalidates identity and current free space. Service interruption, cancellation and failure clean disposable samples on their original volume, retain diagnostics, and preserve drafts. Native controls, responsive wrapping, keyboard focus and live status remain canonical. DESIGN token frontmatter is unchanged; regenerate/check tokens.css.
-
-
-采样生命周期：名称修改及保存触发的能力刷新保留正在运行的采样；源码、输出、目录或工作上下文改变后取消。取消和超时会对任务拥有的子进程先终止、再强制结束，初始化失败或线程中断会释放采样槽位。12-bit 能力探测或诊断文件写入失败仅禁用 4444，不影响已有输出格式。动画 EXR 与缩略图均不添加隐藏磁盘余量。
-
-
-Animation delivery layout: MotionWorkbench owns a two-column motion-export-layout above 900px. Format/sampling choices occupy the left column; the existing DeliveryDestination and MotionStorageEstimate form the right column. Both columns align their headings and reuse Field/Button/Notice; remove redundant horizontal dividers in this scoped layout. The export action row spans both columns below them. At 900px and below the same DOM stacks settings, destination, budget and actions, preserving drafts, native select behavior, long-path editing and picker recovery. Keep natural document scrolling, minmax(0, 1fr) columns and min-width: 0; no fixed-height shell, duplicate controls or new visual tokens. Regenerate/check tokens.css with unchanged values.
-
-
-Preview performance and concise copy: retain the existing neutral palette, font roles and spacing. ColorWorkflow uses a collapsed native details/summary in editing and delivery; pipeline upgrade consequences use the same disclosure. Default copy shows control labels, color/precision identifiers, save state and actionable errors without repeated stage instructions. CodeEditor and retained motion adapters skip unrelated playback updates; source serialization and message listeners stay stable across frames. Returning to an unchanged animation preserves its mounted preview and keeps playback paused. WGSL transient previews schedule at most 24 requests per second, serially, counting render time in that budget. HDR seeks reuse complete buffered frames where available (including looped copies); missing frames append verified samples to the same compatible media clock. This affects transport and UI work only, not source resolution, rational frame time, sampling or ACES/alpha semantics. Regenerate/check tokens.css from the unchanged token frontmatter.
-
-
-HDR seek continuity and performance: MotionPreview separates requested transport position from decoded-frame/audio time. The HDR controller runs one task plus one replaceable latest target; mouse/touch drag may present completed frames from the same immutable draft, while release/cancel/keyboard stepping restores exact latest-target acceptance. PreviewTimeline keeps native thumb tracking and observes window release/cancel without stealing WebKit pointer capture. Compatible seeks append source-frame runs to one native MSE clock; buffered targets reuse it directly. Only unsupported codec transitions need the retained-picture second video. A recipe-scoped LRU holds at most 64 verified compressed fragments/16 MiB; native history targets six seconds plus the current decode dependency. Up to two neighbouring paused frames are prefetched after idle, below user requests, with no background loop after pause/hidden/dispose. Optional prefetch failure cannot replace a healthy displayed frame. Playback starts a contiguous run so it never plays across unrelated scrub samples. All original source frames and rational timing, 720p, PQ/10-bit, ACES and alpha semantics remain unchanged.
-
-The existing status row explains retained HDR buffering. The thumb and step controls accumulate latest intent; matching decode clears it, replacement drafts clamp it, scene switches reset it and SDR fallback seeks it. Native single-frame encoding reuses a low-delay session with two measured drain pictures; playback batches retain twelve. Drain pictures never reach output, and unsupported native paths retain isolated/software recovery. Switching a disposable idle encoder waits at most 200 ms before forced termination. One strict ffprobe decode combines explode-on-error, stderr, decoded count, exact packet timing and actual pixel/color/container checks without a second decode process. The same shared encoding operation exposes timings_ms through HTTP/MCP/CLI. Bounded browser diagnostics record queue, capture, encode/verification, decode/display, cache and total time. Performance evidence must distinguish cold/warm and simulated display queries; no physical luminance certification is implied. No new visual tokens; regenerate/check tokens.css.
-
-Animation task synchronization reuses MotionWorkbench's native task select, pagination, progress and Notice components. Event-triggered list/detail reads preserve focus, selection and drafts; healthy idle queues do not poll, and recovered read/connection errors clear only their scoped notice. No visual tokens change; regenerate/check tokens.css.
-
-Recovery boundaries: job changes and a coalesced notification token commit atomically in SQLite. The existing dispatcher retries undelivered signals after worker exit; acknowledgements cannot erase a newer commit, and healthy idle browsers still do not poll. HDR seeks completed while hidden retain their pending target until the visible decoded/audio clock can acknowledge it on return. No visual tokens change.
-
-
-Sound workspace: five workflow stages place 声音 before 设置交付. Use the existing neutral palette, component tokens and natural document scroll. Direction listening pairs a bounded round list with the existing picture surface/player and native feedback forms; wide screens place playback and feedback adjacent, narrow screens stack the same DOM. Three retained views separate direction decisions, timeline drafts and shared audio assets. Source/measurement and history are disclosures; no score is mandatory. The round header carries title, status, purpose and one technical line; the review panel is a single bordered surface beside the desk. Candidates are equal tiles with a mono shortcut key, label and verdict text (success for 作为参考, danger for 不采用); the selected tile uses the primary border, the baseline is dashed. Segmented radio groups reuse raised/border tokens. The waveform uses primary for the played span and scrollbar gray for the rest. A confirmed direction, a prepared timeline draft and a saved application have distinct labels. Existing Field/Button/Modal/Notice/Textarea remain the only control primitives; token values are unchanged and tokens.css is regenerated/checked.
-
-Finder project organization uses readable Chinese project-name folders with short identity suffixes, per-project project.sqlite3 and project.json, and source/audio/audition/delivery subdirectories. This is a local storage change, with the existing web controls and all visual tokens retained. Untouched export-directory defaults follow the selected project; explicit drafts stay intact. The shared DeliveryDestination reset action uses the same project default in both WGSL and animation views. Regenerate/check tokens.css without token value changes.
-
-
-Parallel float export: MotionWorkbench reuses Field and the native OS-owned “渲染并发” select beside formal sampling. Discovery owns 1/2/4 choices; default 1 preserves existing behavior, unavailable/older services do not show the control, and React SDR remains single-worker. Explain increased memory and workload-dependent speed without claiming linear scaling. Changes preserve source/preview/delivery drafts, immediately invalidate storage estimates/samples, survive mode toggles and capability refresh, and are frozen by submit_motion_render through the shared HTTP/CLI/MCP model. Only new jobs use the setting. Independent processes retain absolute frame/time, prepare pixels concurrently in bounded shared slots, and feed one ordered encoder; GPU identity, master verification, rational timing and cancellation/recovery stay mandatory. Memory and disk budgets include simultaneous producers; code errors retain settings and use Notice. Native popup keyboard behavior, desktop/narrow layout and accessibility are covered by motion-parallel.spec.ts; real export/recovery by test_parallel_export.py. Existing token values and layout owners remain unchanged; regenerate/check tokens.css.
-
-GPU video delivery: the existing export form adds a collapsed native “视频加速与编码” disclosure, reusing Field, native selects and Notice. Only float video-only jobs expose GPU/CPU-reference processing; EXR masters keep their precision path. H.264/HEVC expose automatic/measured hardware/software encoding and quality/balanced/speed priorities. Defaults are automatic processing/encoding and quality priority. Hardware is probed at the requested raster/rational rate before submission; the response names the actual path and the frozen report retains fallback reasons. Encoder/processing choices preserve source and output drafts, refresh resource estimates, and survive capability refresh and failed submission. ProRes keeps its dedicated codec/precision contract. GPU video uses a bounded three-slot asynchronous readback ring and binary Node/Python pipe, with no per-frame raw files. Reuse existing tokens; regenerate/check tokens.css without palette or layout changes. Verify the disclosure, native popup keyboard behavior, failure preservation, narrow layout and accessibility in motion-acceleration.spec.ts.
-
-
-Independent animation output timing: desktop uses the existing two-column motion-export-layout for timing controls beside output review; narrow screens stack the same DOM. MotionOutputReview owns output fps (native presets plus rational text), temporal sample count (1/4/8/16), shutter angle, source/output duration summary and bounded output review in the delivery stage. MotionSpec's authoring fps/frames and its editing preview remain unchanged. Reuse Field/native OS selectors, Button, Notice, PreviewPanel and PreviewTimeline with existing generated colors/type/spacing; no new tokens. get_motion_time_plan is the shared authority; unresolved/invalid timing disables submission without discarding fields. Review start is stored in seconds across fps changes. Explicit generation renders at final spatial/temporal sampling, then resizes sRGB display copies; 1–60 frames play once at the frozen output rate, pause on hide, and never start automatically. Changed source/output marks retained images stale, disables their playback, and rejects late results. Failures retain settings and the last picture. Review is before codec compression and is not HDR display certification. Every output uses the same versioned hold-centered-v1 sampling plan: exact rational count with ceil and less than one frame of tail hold; quick mode uses preceding source-frame hold, temporal mode samples centered shutter exposure with endpoint hold. Float integration averages associated linear RGB/alpha before OCIO; SDR integrates associated display-linear screenshots. Job snapshots/recovery, budgets, EXR metadata and video verification use the output rate/count. HTTP, MCP and CLI expose equivalent capabilities. Source animation must be deterministic and seekable, including fractional source frames for temporal sampling. Regenerate/check tokens.css from unchanged frontmatter.
-
-
-Task elapsed time: JobElapsed is shared by the animation result status and WGSL job rows. Show 用时 HH:MM:SS using existing mono/muted tokens; queued jobs show a dash. Running tasks extrapolate from the server's elapsed_seconds and updated_at once per second, while completed/failed/cancelled/interrupted tasks display the recorded duration. Starting retries reset their visible clock until fresh worker progress arrives. Timing covers this execution's rendering/encoding/verification, excluding queue wait; the tooltip explains the live estimate. role=timer with aria-live=off prevents per-second screen-reader announcements. Hidden animation stages stop their timer. Narrow WGSL rows retain elapsed time below progress rather than hiding it. No new API, source revision, job mutation or design token; regenerate/check tokens.css.
+### Don't:
+- **Don't** introduce a hue accent, tinted panel, gradient or coloured text in chrome; hue belongs to the picture and the patches.
+- **Don't** add cards, pill badges, stage strips or long scrolling form pages on desktop.
+- **Don't** round panel edges or put shadows on anything but native modal dialogs.
+- **Don't** let the monitor ladder recolour controls, captions or measurements.
+- **Don't** present a display preview as original ACEScg data, or certify precision/codec support from names alone.

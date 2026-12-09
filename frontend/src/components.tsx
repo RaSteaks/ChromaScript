@@ -1,5 +1,7 @@
 import {
+  isValidElement,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -9,6 +11,7 @@ import {
   type ReactNode,
   type TextareaHTMLAttributes,
 } from "react";
+import { createPortal } from "react-dom";
 import { X, Maximize2, Minimize2, Search as SearchIcon } from "lucide-react";
 
 /** Canonical controls retain native keyboard behavior and stable pending geometry. */
@@ -16,24 +19,213 @@ export function Button({
   children,
   className = "",
   onClick,
+  tooltip,
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { ref?: Ref<HTMLButtonElement> }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  ref?: Ref<HTMLButtonElement>;
+  tooltip?: string;
+}) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const id = useId();
+  const description = tooltip || props["aria-label"];
   return (
     <button
       type="button"
-      className={"button " + className}
+      className={[
+        "button",
+        description && isValidElement(children) ? "icon-control" : "",
+        className,
+      ]
+        .filter(Boolean)
+        .join(" ")}
       onClick={(event) => {
         // WebKit does not focus pointer-activated buttons by default. Keep a
         // concrete opener for shared dialog/viewer focus restoration.
         event.currentTarget.focus({ preventScroll: true });
+        if (tooltip) setAnchor(event.currentTarget);
         onClick?.(event);
       }}
       {...props}
+      aria-describedby={
+        [props["aria-describedby"], anchor && description ? id : ""]
+          .filter(Boolean)
+          .join(" ") || undefined
+      }
+      onPointerEnter={(event) => {
+        if (description && event.pointerType !== "touch")
+          setAnchor(event.currentTarget);
+        props.onPointerEnter?.(event);
+      }}
+      onPointerLeave={(event) => {
+        if (!event.currentTarget.matches(":focus-visible")) setAnchor(null);
+        props.onPointerLeave?.(event);
+      }}
+      onFocus={(event) => {
+        if (description && event.currentTarget.matches(":focus-visible"))
+          setAnchor(event.currentTarget);
+        props.onFocus?.(event);
+      }}
+      onBlur={(event) => {
+        setAnchor(null);
+        props.onBlur?.(event);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setAnchor(null);
+        props.onKeyDown?.(event);
+      }}
     >
       {children}
+      {anchor && description && (
+        <Tooltip id={id} anchor={anchor} text={description} />
+      )}
     </button>
   );
 }
+/** Popovers sit above clipped panes and native dialogs without moving their triggers. */
+function Tooltip({
+  id,
+  anchor,
+  text,
+}: {
+  id: string;
+  anchor: HTMLElement;
+  text: string;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const tip = ref.current!;
+    tip.showPopover();
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      if (!rect.width) {
+        tip.hidePopover();
+        return;
+      }
+      tip.style.left =
+        Math.max(4, Math.min(rect.left, innerWidth - tip.offsetWidth - 4)) +
+        "px";
+      tip.style.top =
+        (rect.bottom + tip.offsetHeight + 6 < innerHeight
+          ? rect.bottom + 4
+          : rect.top - tip.offsetHeight - 4) + "px";
+    };
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [anchor, text]);
+  return (
+    <span
+      id={id}
+      ref={ref}
+      role="tooltip"
+      className="control-tooltip"
+      popover="manual"
+    >
+      {text}
+    </span>
+  );
+}
+
+export function Disclosure({
+  title,
+  preference,
+  children,
+}: {
+  title: string;
+  preference: string;
+  children: ReactNode;
+}) {
+  const key = "chromascript.disclosure." + preference;
+  const [open, setOpen] = useState(() => localStorage.getItem(key) === "open");
+  return (
+    <details
+      className="code-disclosure"
+      open={open}
+      onToggle={(e) => {
+        setOpen(e.currentTarget.open);
+        localStorage.setItem(key, e.currentTarget.open ? "open" : "closed");
+      }}
+    >
+      <summary>{title}</summary>
+      {children}
+    </details>
+  );
+}
+
+/** Replacing a message restarts its lifetime. Hover and keyboard focus pause it independently. */
+export function Toast({
+  text,
+  error = false,
+  pending = false,
+  children,
+}: {
+  text: string;
+  error?: boolean;
+  pending?: boolean;
+  children?: ReactNode;
+}) {
+  const host = document.getElementById("workspace-toasts");
+  return text && host
+    ? createPortal(
+        <ToastMessage
+          key={text}
+          text={text}
+          persistent={error || pending}
+          error={error}
+        >
+          {children}
+        </ToastMessage>,
+        host,
+      )
+    : null;
+}
+
+function ToastMessage({
+  text,
+  persistent,
+  error,
+  children,
+}: {
+  text: string;
+  persistent: boolean;
+  error: boolean;
+  children?: ReactNode;
+}) {
+  const [dismissed, setDismissed] = useState(false);
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const remaining = useRef(4000);
+  useEffect(() => {
+    if (dismissed || persistent || hover || focus) return;
+    const started = performance.now();
+    const timer = window.setTimeout(
+      () => setDismissed(true),
+      remaining.current,
+    );
+    return () => {
+      clearTimeout(timer);
+      remaining.current -= performance.now() - started;
+    };
+  }, [dismissed, persistent, hover, focus]);
+  if (dismissed) return null;
+  return (
+    <div
+      className="workspace-toast"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => setFocus(e.currentTarget.contains(e.relatedTarget))}
+    >
+      <Notice text={text} error={error} onClose={() => setDismissed(true)} />
+      {children}
+    </div>
+  );
+}
+
 /** Shared editors keep the layout fixed while retaining native selection and scrolling. */
 export function Textarea({
   className = "",
@@ -89,15 +281,18 @@ export function Notice({
 export function Modal({
   open,
   title,
+  focusTitle = false,
   onClose,
   children,
 }: {
   open: boolean;
   title: string;
+  focusTitle?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     const node = ref.current;
     if (!open) {
@@ -106,6 +301,7 @@ export function Modal({
     }
     const trigger = document.activeElement;
     if (!node?.open) node?.showModal();
+    if (focusTitle) heading.current?.focus({ preventScroll: true });
     return () => {
       // A conditional editor may unmount its dialog on cancel. Close it first
       // so focus returns to the trigger even when the native node is removed.
@@ -113,7 +309,7 @@ export function Modal({
       if (trigger instanceof HTMLElement && trigger.isConnected)
         trigger.focus();
     };
-  }, [open]);
+  }, [open, focusTitle]);
   return (
     <dialog
       ref={ref}
@@ -124,7 +320,9 @@ export function Modal({
       }}
     >
       <div className="modal-heading">
-        <h2>{title}</h2>
+        <h2 ref={heading} tabIndex={focusTitle ? -1 : undefined}>
+          {title}
+        </h2>
         <Button aria-label="关闭对话框" onClick={onClose}>
           <X size={18} />
         </Button>

@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 
 // Opt-in, read-only verification against an existing long soundtrack. No source,
 // scene revision or audio timeline is written by this diagnostic.
@@ -51,7 +51,7 @@ test("existing long WAV soundtrack plays continuously and crosses its clip bound
   const boundary = before.timeline.clips[1].start_seconds;
   expect(boundary).toBeGreaterThan(5);
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(projectId!);
   await page
     .getByLabel("当前作品", { exact: true })

@@ -28,6 +28,12 @@ def iter_float_frames(
     on_process: Callable[[subprocess.Popen[Any]], None] | None = None,
     time_plan: MotionTimePlan | None = None,
 ) -> Generator[tuple[int, Path], None, None]:
+    if spec.engine == "python-float-v1":
+        from .python_motion import iter_python_frames
+
+        yield from iter_python_frames(spec, directory, indices, max_dimension, expected_gpu,
+                                      render_scale, cancelled, on_process, time_plan)
+        return
     directory.mkdir(parents=True, exist_ok=True)
     # Interrupted transport is disposable, unlike the independently verified EXRs.
     for raw in directory.glob("frame-*.f32"):

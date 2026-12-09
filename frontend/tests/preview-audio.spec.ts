@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
@@ -105,7 +105,7 @@ for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
         .click();
       await expect(page.locator(".live-preview-image")).toBeVisible();
     } else {
-      await page.getByRole("button", { name: "工作区", exact: true }).click();
+      await page.getByRole("button", { name: "代码", exact: true }).click();
       await page
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);

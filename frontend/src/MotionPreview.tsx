@@ -38,6 +38,8 @@ export const MotionPreview = memo(function MotionPreview({
   active,
   composing,
   externalFrame,
+  onPresented,
+  title,
 }: {
   spec: MotionSpec | null;
   sceneId: string;
@@ -45,6 +47,9 @@ export const MotionPreview = memo(function MotionPreview({
   active: boolean;
   composing: boolean;
   externalFrame?: number;
+  onPresented?: () => void;
+  /** Heading/label override for hosts such as the sequence program monitor. */
+  title?: string;
 }) {
   const audio = useRef<PreviewAudioHandle>(null);
   const activeView = useRef(active);
@@ -87,6 +92,9 @@ export const MotionPreview = memo(function MotionPreview({
   // A frame acknowledgement must not serialize up to 2 MB of unchanged source.
   const recipe = useMemo(() => (spec ? JSON.stringify(spec) : ""), [spec]);
   const accepted = pictures.find((picture) => picture.ready);
+  useEffect(() => {
+    if (active && accepted?.recipe === recipe && !error) onPresented?.();
+  }, [active, accepted?.recipe, recipe, error, onPresented]);
   const command = useCallback(
     (type: string, value?: number) => {
       const picture = current.current.find((item) => item.ready);
@@ -539,11 +547,16 @@ export const MotionPreview = memo(function MotionPreview({
     <PreviewPanel
       ref={panel}
       className="motion-preview-panel"
-      label={externalFrame === undefined ? "动画实时预览" : "固定版本试听画面"}
+      label={
+        title ??
+        (externalFrame === undefined ? "动画实时预览" : "固定版本试听画面")
+      }
       active={active}
       toolbar={
         <div className="section-heading">
-          <h2>{externalFrame === undefined ? "实时预览" : "试听画面"}</h2>
+          <h2>
+            {title ?? (externalFrame === undefined ? "实时预览" : "试听画面")}
+          </h2>
           <span className="tiny-label">
             {spec?.engine === "remotion-sdr-v1"
               ? "Remotion · SDR"

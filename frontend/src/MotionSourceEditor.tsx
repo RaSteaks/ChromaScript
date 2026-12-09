@@ -1,6 +1,5 @@
 import { useState } from "react";
 import { Button, Field, Modal } from "./components";
-import { CodeEditor } from "./CodeEditor";
 import type { MotionSpec } from "./types";
 
 export function sourceFilesError(
@@ -39,26 +38,29 @@ export function sourceFilesError(
 }
 
 /** File selection is local; all source edits remain in the parent's revision-safe draft. */
-export function MotionSourceEditor({
+export function MotionSourceFiles({
   engine,
   code,
+  selected,
   files,
-  onCode,
+  onSelect,
   onFiles,
-  onComposing,
   disabled,
 }: {
   engine: MotionSpec["engine"];
   code: string;
+  selected: string;
   files: Record<string, string>;
-  onCode: (code: string) => void;
+  onSelect: (path: string) => void;
   onFiles: (files: Record<string, string>) => void;
-  onComposing: (value: boolean) => void;
   disabled: boolean;
 }) {
-  const entry = engine === "remotion-sdr-v1" ? "Animation.tsx" : "Animation.ts";
-  const [selected, setSelected] = useState("");
-  const active = Object.hasOwn(files, selected) ? selected : "";
+  const entry =
+    engine === "remotion-sdr-v1"
+      ? "Animation.tsx"
+      : engine === "python-float-v1"
+        ? "animation.py"
+        : "Animation.ts";
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -69,9 +71,9 @@ export function MotionSourceEditor({
         <Field label="源码文件" id="motion-source-file">
           <select
             id="motion-source-file"
-            value={active}
+            value={selected}
             disabled={disabled}
-            onChange={(event) => setSelected(event.target.value)}
+            onChange={(event) => onSelect(event.target.value)}
           >
             <option value="">{entry} · 入口</option>
             {Object.keys(files).map((path) => (
@@ -93,25 +95,18 @@ export function MotionSourceEditor({
             添加分章文件
           </Button>
           <Button
-            disabled={disabled || !active}
-            onClick={() => setRemoving(active)}
+            disabled={disabled || !selected}
+            onClick={() => setRemoving(selected)}
           >
             删除分章文件
           </Button>
         </div>
       </div>
       <p className="technical-note">
-        入口通过相对路径导入分章，例如 import Chapter from
-        "./chapters/intro"。由入口安排各章顺序与时间，共享画面规格并联合渲染；添加文件后请在入口中引用。
+        {engine === "python-float-v1"
+          ? "入口用 Python import 引用同目录内的分章模块，例如 from chapters import intro。由入口 render() 安排各章时间；仅可导入 NumPy、Pillow 与本作品的 .py 文件。"
+          : '入口通过相对路径导入分章，例如 import Chapter from "./chapters/intro"。由入口安排各章顺序与时间，共享画面规格并联合渲染；添加文件后请在入口中引用。'}
       </p>
-      <CodeEditor
-        key={active}
-        value={active ? files[active] : code}
-        onChange={(value) =>
-          active ? onFiles({ ...files, [active]: value }) : onCode(value)
-        }
-        onComposing={onComposing}
-      />
       <Modal
         open={adding}
         title="添加分章文件"
@@ -136,7 +131,7 @@ export function MotionSourceEditor({
               return;
             }
             onFiles({ ...files, [path]: source });
-            setSelected(path);
+            onSelect(path);
             setAdding(false);
           }}
         >
@@ -187,7 +182,7 @@ export function MotionSourceEditor({
               const next = { ...files };
               delete next[removing];
               onFiles(next);
-              setSelected("");
+              onSelect("");
               setRemoving("");
             }}
           >

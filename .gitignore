@@ -57,4 +57,5 @@ npm-debug.log*
 ._*
 Thumbs.db
 Desktop.ini
-docs/
+/docs/*
+!/docs/sequence-editor.md

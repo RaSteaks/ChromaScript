@@ -54,6 +54,8 @@ from .operations import catalogue, operation
 from .presets import FRAME_RATES, RESOLUTIONS, builtins
 from .preview import LivePreviewRequest, preview_image
 from .project_storage import ProjectStorageOperations, workspace_guard
+from .sequence import WorkKind, read_sequence
+from .sequence_render import SequenceRenderOperations
 from .speech import public_configuration
 from .store import Store, canonical, identifier, now
 from .subtitles import (
@@ -65,12 +67,20 @@ from .subtitles import (
     save_subtitles,
 )
 from .templates import TEMPLATES, blank_scene, template_list
+from .thumbnails import (
+    RevisionId,
+    ThumbnailCanvas,
+    ThumbnailFrames,
+    ThumbnailHeight,
+    work_thumbnails,
+)
 
 
 # Listening rounds share the registry but never own timeline mutations.
-class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, MotionSamplingOperations, CloudMusicOperations, AudioReviewOperations, MediaAnalysisOperations):
+class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperations, MotionOperations, MotionSamplingOperations, CloudMusicOperations, AudioReviewOperations, MediaAnalysisOperations):
     def __init__(self, root: Path, export_roots: list[Path] | None = None):
         self.operation_lock = threading.RLock()
+        self.feedback_condition = threading.Condition()
         # Slow local listening reviews run independently of project editing/preview requests.
         self.audio_review_lock = threading.Lock()
         # Billable speech runs separately, so cloud latency never locks project edits.
@@ -217,7 +227,7 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
             "note": "压缩体积和速度取决于画面；视频编码另需磁盘空间。",
         }
 
-    @operation("Read scene, animation, subtitles (Chinese, English, bilingual; topic=subtitles), audio storage/production, color, delivery, or model workflow documentation.")
+    @operation("Read sequence editing and clip feedback (topic=sequence), scene, animation, subtitles (Chinese, English, bilingual; topic=subtitles), audio storage/production, color, delivery, or model workflow documentation.")
     def get_documentation(self, topic: str = "workflow") -> dict[str, Any]:
         from .documentation import DOCUMENTS
 
@@ -316,7 +326,7 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
         return {"project": project}
 
     @operation(
-        "Clone current WGSL/animation scenes, audio assets, timeline and selected subtitles into a new project, without render jobs or revision history."
+        "Clone current WGSL/animation scenes, video sequence, audio assets, timeline and selected subtitles into a new project, without render jobs or revision history."
     )
     def clone_project(self, project_id: str, name: str) -> dict[str, Any]:
         original = self.project(project_id)
@@ -333,6 +343,7 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
         ]
         # Clone only current source revisions. Review attestations belong to the
         # original revision, and render jobs/artifacts must not move to a new owner.
+        work_ids: dict[tuple[str, str], str] = {}
         for kind, history in (("scene", "revision"), ("motion_scene", "motion_revision")):
             for scene in self.store.list(kind):
                 if scene["project_id"] != project_id:
@@ -341,6 +352,7 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
                     self.scene(scene["id"]) if kind == "scene" else self._motion_scene(scene["id"])
                 )
                 sid, rid = identifier(), identifier()
+                work_ids[kind, scene["id"]] = sid
                 rows.extend(
                     [
                         (
@@ -377,6 +389,17 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
         asset_ids: dict[str, str] = {}
         copied: list[Path] = []
         try:
+            with self.store.connect(project_id) as db:
+                sequence = read_sequence(db, project_id)
+            if sequence["revision_id"] != "0":
+                # A split clip still shares its work with the other half inside the copy.
+                for track in sequence["sequence"]["tracks"]:
+                    for clip in track["clips"]:
+                        work = clip["work"]
+                        work["id"] = work_ids[work["kind"], work["id"]]
+                rows.append(("sequence", pid, canonical({
+                    "project_id": pid, "revision_id": identifier(), "sequence": sequence["sequence"],
+                })))
             for asset in audio["assets"]:
                 aid = identifier()
                 target = self.store.project_file(pid, f"audio/{aid}.wav", asset["name"])
@@ -629,6 +652,12 @@ class Service(ProjectStorageOperations, AuditionOperations, MotionOperations, Mo
             "samples": settings.samples,
             "transient": True,
         }
+
+    @operation("Read cached 8-bit sRGB PNG thumbnails for source frames of one saved work revision.", serialized=False)
+    def render_work_thumbnails(self, kind: WorkKind, work_id: str, revision_id: RevisionId,
+                               frames: ThumbnailFrames, height: ThumbnailHeight,
+                               canvas: ThumbnailCanvas | None = None) -> dict[str, Any]:
+        return work_thumbnails(self, kind, work_id, revision_id, frames, height, canvas)
 
     @operation("List fixed ACES configuration, spaces, displays, and checksum.")
     def list_color_spaces(self) -> dict[str, Any]:

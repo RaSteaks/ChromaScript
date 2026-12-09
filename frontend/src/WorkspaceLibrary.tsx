@@ -1,15 +1,22 @@
+import { WorkThumbnails } from "./WorkThumbnails";
+import type { MotionCatalog } from "./motionCatalog";
+import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
-import { FolderPlus, Plus, RefreshCw } from "lucide-react";
+import { ArrowDown, ArrowUp, Code2, Copy, Plus, RefreshCw } from "lucide-react";
 import { call } from "./api";
 import { Button, Field, Notice } from "./components";
-import type { MotionSpec, Project, SceneRecord, Template } from "./types";
+import type { MotionSpec, SceneRecord, Template } from "./types";
 
 export type AuthoringEngine = "wgsl" | MotionSpec["engine"];
 export type MotionTemplate = { id: string; name: string; spec: MotionSpec };
 
 /** One library selects existing records without converting either revision format. */
 export function WorkspaceLibrary({
-  projects,
+  mode,
+  body,
+  onDuplicate,
+  catalog,
+  hidden,
   projectId,
   scenes,
   motionRecord,
@@ -17,13 +24,18 @@ export function WorkspaceLibrary({
   busy,
   templates,
   motionTemplates,
-  onProject,
   onRefresh,
-  onNewProject,
   onSelect,
   onCreate,
 }: {
-  projects: Project[];
+  catalog: MotionCatalog;
+  body: HTMLElement | null;
+  onDuplicate: (
+    record: SceneRecord,
+    kind: "scene" | "motion_scene",
+  ) => Promise<boolean>;
+  mode: "library" | "picker";
+  hidden: boolean;
   projectId: string;
   scenes: SceneRecord[];
   motionRecord: SceneRecord | null;
@@ -32,8 +44,6 @@ export function WorkspaceLibrary({
   templates: Template[];
   motionTemplates: MotionTemplate[];
   onRefresh: () => void;
-  onProject: (id: string) => void;
-  onNewProject: () => void;
   onSelect: (value: string) => void;
   onCreate: (engine: AuthoringEngine, template?: string) => void;
 }) {
@@ -87,34 +97,65 @@ export function WorkspaceLibrary({
     !motions.some((s) => s.id === motionRecord.id)
       ? motionRecord
       : null;
+  const [sort, setSort] = useState<{
+    field: "name" | "updated_at";
+    ascending: boolean;
+  }>({ field: "updated_at", ascending: false });
+  const rows = [
+    ...scenes.map((record) => ({
+      record,
+      value: "wgsl:" + record.id,
+      engine: "wgsl",
+    })),
+    ...catalog.items.map((record) => ({
+      record,
+      value: "motion:" + record.id,
+      engine: record.engine ?? "unknown",
+    })),
+  ].sort((a, b) => {
+    const order =
+      sort.field === "name"
+        ? a.record.name.localeCompare(b.record.name, "zh-CN", { numeric: true })
+        : Date.parse(a.record.updated_at) - Date.parse(b.record.updated_at);
+    return sort.ascending ? order : -order;
+  });
+  const sortHeader = (field: typeof sort.field, label: string) => (
+    <th
+      scope="col"
+      aria-sort={
+        sort.field === field
+          ? sort.ascending
+            ? "ascending"
+            : "descending"
+          : undefined
+      }
+    >
+      <Button
+        onClick={() =>
+          setSort({
+            field,
+            ascending:
+              sort.field === field ? !sort.ascending : field === "name",
+          })
+        }
+      >
+        {label}
+        {sort.field === field &&
+          (sort.ascending ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+      </Button>
+    </th>
+  );
   const examples =
     engine === "wgsl"
       ? templates
       : motionTemplates.filter((t) => t.spec.engine === engine);
   return (
-    <section className="workspace-library" aria-label="项目与作品">
+    <section
+      className={"workspace-library " + mode}
+      hidden={hidden}
+      aria-label="项目与作品"
+    >
       <div className="workspace-library-controls">
-        <Field label="当前项目" id="project-select">
-          <select
-            id="project-select"
-            value={projectId}
-            disabled={busy}
-            onChange={(e) => onProject(e.target.value)}
-          >
-            <option value="">选择或新建项目</option>
-            {projects
-              .filter((p) => !p.archived)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-          </select>
-        </Field>
-        <Button disabled={busy} onClick={onNewProject}>
-          <FolderPlus size={15} />
-          新建项目
-        </Button>
         <Field label="当前作品" id="workspace-scene">
           <select
             id="workspace-scene"
@@ -132,7 +173,7 @@ export function WorkspaceLibrary({
                 </option>
               ))}
             </optgroup>
-            <optgroup label="Three.js / React 动画">
+            <optgroup label="动画作品">
               {[...(pinned ? [pinned] : []), ...motions].map((s) => (
                 <option key={s.id} value={`motion:${s.id}`}>
                   {s.name}
@@ -151,28 +192,34 @@ export function WorkspaceLibrary({
         >
           <RefreshCw size={15} />
         </Button>
-        <Field label="新建类型" id="workspace-engine">
-          <select
-            id="workspace-engine"
-            value={engine}
-            disabled={busy}
-            onChange={(e) => setEngine(e.target.value as AuthoringEngine)}
-          >
-            <option value="wgsl">WGSL 着色器</option>
-            <option value="three-float-v1">Three.js · 浮点 HDR / SDR</option>
-            <option value="remotion-sdr-v1">React · SDR 网页动画</option>
-          </select>
-        </Field>
-        <Button
-          className="primary"
-          disabled={busy || !projectId}
-          onClick={() => onCreate(engine)}
-        >
-          <Plus size={15} />
-          新建作品
-        </Button>
+        {mode === "library" && (
+          <>
+            <Field label="新建类型" id="workspace-engine">
+              <select
+                id="workspace-engine"
+                value={engine}
+                disabled={busy}
+                onChange={(e) => setEngine(e.target.value as AuthoringEngine)}
+              >
+                <option value="wgsl">WGSL 着色器</option>
+                <option value="three-float-v1">
+                  Three.js · 浮点 HDR / SDR
+                </option>
+                <option value="remotion-sdr-v1">React · SDR 网页动画</option>
+                <option value="python-float-v1">Python · numpy 浮点</option>
+              </select>
+            </Field>
+            <Button
+              className="primary"
+              disabled={busy || !projectId}
+              onClick={() => onCreate(engine)}
+            >
+              <Plus size={15} />
+              新建作品
+            </Button>
+          </>
+        )}
       </div>
-      {/* Reserve feedback space without repeating the workflow on every screen. */}
       <div className="library-status" role="status">
         {loading
           ? "正在读取作品…"
@@ -200,21 +247,143 @@ export function WorkspaceLibrary({
           </Button>
         </div>
       )}
-      <details className="technical-note">
-        <summary>示例模板（可选）</summary>
-        <div className="motion-template-actions">
-          {examples.map((t) => (
-            <Button
-              key={t.id}
-              disabled={busy || !projectId}
-              onClick={() => onCreate(engine, t.id)}
-            >
-              新建{t.name}
-            </Button>
-          ))}
-          {!examples.length && <span>可以直接新建空白作品。</span>}
-        </div>
-      </details>
+      {mode === "library" &&
+        body &&
+        createPortal(
+          <div className="workspace-library table-content">
+            <Notice text={catalog.error} error />
+            <table className="work-browser" aria-label="作品列表">
+              <thead>
+                <tr>
+                  <th scope="col">首帧</th>
+                  {sortHeader("name", "名称")}
+                  <th>引擎</th>
+                  <th>修订</th>
+                  {sortHeader("updated_at", "更新时间")}
+                  <th scope="col">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(({ record, value, engine }) => (
+                  <tr
+                    key={value}
+                    data-current={selected === value}
+                    tabIndex={0}
+                    onDoubleClick={(e) => {
+                      if (!busy && !(e.target as HTMLElement).closest("button"))
+                        onSelect(value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (
+                        !busy &&
+                        e.key === "Enter" &&
+                        e.target === e.currentTarget
+                      ) {
+                        e.preventDefault();
+                        onSelect(value);
+                      }
+                    }}
+                  >
+                    <td>
+                      <WorkThumbnails
+                        work={{
+                          kind: value.startsWith("wgsl:")
+                            ? "scene"
+                            : "motion_scene",
+                          id: record.id,
+                        }}
+                        revision={record.revision_id}
+                      />
+                    </td>
+                    <td>
+                      <Button disabled={busy} onClick={() => onSelect(value)}>
+                        {record.name}
+                      </Button>
+                    </td>
+                    <td>
+                      <span
+                        className={
+                          "engine-chip engine-" + (engine ?? "unknown")
+                        }
+                      >
+                        {(
+                          {
+                            wgsl: "WGSL",
+                            "remotion-sdr-v1": "React SDR",
+                            "three-float-v1": "Three.js",
+                            "python-float-v1": "Python",
+                          } as Record<string, string>
+                        )[engine] ?? "动画"}
+                      </span>
+                    </td>
+                    <td className="mono">{record.revision_id.slice(0, 8)}</td>
+                    <td>
+                      <time dateTime={record.updated_at}>
+                        {new Date(record.updated_at).toLocaleString("zh-CN", {
+                          timeZone: "Asia/Taipei",
+                          hour12: false,
+                        })}
+                      </time>
+                    </td>
+                    <td className="row-actions">
+                      <Button
+                        aria-label="打开代码"
+                        disabled={busy}
+                        onClick={() => onSelect(value)}
+                      >
+                        <Code2 size={15} />
+                      </Button>
+                      <Button
+                        aria-label="复制为独立作品"
+                        disabled={busy}
+                        onClick={async () => {
+                          if (
+                            await onDuplicate(
+                              record,
+                              value.startsWith("wgsl:")
+                                ? "scene"
+                                : "motion_scene",
+                            )
+                          )
+                            setRefresh((n) => n + 1);
+                        }}
+                      >
+                        <Copy size={14} /> 复制为独立作品
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!rows.length &&
+              projectId &&
+              !catalog.loading &&
+              !catalog.error && (
+                <div className="library-empty">
+                  项目中暂无作品。
+                  <Button disabled={busy} onClick={() => onCreate(engine)}>
+                    创建第一个作品
+                  </Button>
+                </div>
+              )}
+            <details className="technical-note">
+              <summary>示例模板（可选）</summary>
+              <div className="motion-template-actions">
+                {examples.map((t) => (
+                  <Button
+                    key={t.id}
+                    disabled={busy || !projectId}
+                    onClick={() => onCreate(engine, t.id)}
+                  >
+                    新建{t.name}
+                  </Button>
+                ))}
+                {!examples.length && <span>可以直接新建空白作品。</span>}
+              </div>
+            </details>
+          </div>,
+          body,
+        )}
     </section>
   );
 }

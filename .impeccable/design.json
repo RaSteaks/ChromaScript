@@ -1,0 +1,480 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-09T00:00:00Z",
+  "title": "Design System: ChromaScript",
+  "extensions": {
+    "colorMeta": {
+      "background": {
+        "role": "neutral",
+        "displayName": "Sub-chart Well",
+        "canonical": "#1C1C1C",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Black 2",
+        "canonical": "#343434",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "raised": {
+        "role": "neutral",
+        "displayName": "N3.5",
+        "canonical": "#555555",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "border": {
+        "role": "neutral",
+        "displayName": "N3.5 Seam",
+        "canonical": "#555555",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "White 9.5",
+        "canonical": "#F3F3F2",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "N8 Label",
+        "canonical": "#C8C8C8",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "success": {
+        "role": "tertiary",
+        "displayName": "Chart Green Patch",
+        "canonical": "#469449",
+        "tonalRamp": [
+          "#469449"
+        ]
+      },
+      "warning": {
+        "role": "tertiary",
+        "displayName": "Chart Yellow-Orange Patch",
+        "canonical": "#E0A32E",
+        "tonalRamp": [
+          "#E0A32E"
+        ]
+      },
+      "danger": {
+        "role": "tertiary",
+        "displayName": "Chart Red Patch",
+        "canonical": "#AF363C",
+        "tonalRamp": [
+          "#AF363C"
+        ]
+      },
+      "focus": {
+        "role": "neutral",
+        "displayName": "White 9.5 Focus",
+        "canonical": "#F3F3F2",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "scrollbar": {
+        "role": "neutral",
+        "displayName": "N5",
+        "canonical": "#7A7A79",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "primary": {
+        "role": "primary",
+        "displayName": "N8 Patch",
+        "canonical": "#C8C8C8",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "pickerLight": {
+        "role": "neutral",
+        "displayName": "White 9.5 (picker ring)",
+        "canonical": "#F3F3F2",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "pickerDark": {
+        "role": "neutral",
+        "displayName": "Sub-chart Well (picker outline)",
+        "canonical": "#1C1C1C",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "previewBackground": {
+        "role": "neutral",
+        "displayName": "Black 2 (default surround)",
+        "canonical": "#343434",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "previewChecker": {
+        "role": "neutral",
+        "displayName": "N3.5 Checker",
+        "canonical": "#555555",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "clipWgsl": {
+        "role": "tertiary",
+        "displayName": "WGSL Patch (Blue Sky)",
+        "canonical": "#627A9D",
+        "tonalRamp": [
+          "#627A9D"
+        ]
+      },
+      "clipThree": {
+        "role": "tertiary",
+        "displayName": "Three.js Patch (Purplish Blue)",
+        "canonical": "#505BA6",
+        "tonalRamp": [
+          "#505BA6"
+        ]
+      },
+      "clipReact": {
+        "role": "tertiary",
+        "displayName": "React SDR Patch (Magenta)",
+        "canonical": "#BB5695",
+        "tonalRamp": [
+          "#BB5695"
+        ]
+      },
+      "clipPython": {
+        "role": "tertiary",
+        "displayName": "Python Patch (Foliage)",
+        "canonical": "#576C43",
+        "tonalRamp": [
+          "#576C43"
+        ]
+      },
+      "clipAudio": {
+        "role": "tertiary",
+        "displayName": "Audio Patch (Bluish Green)",
+        "canonical": "#67BDAA",
+        "tonalRamp": [
+          "#67BDAA"
+        ]
+      },
+      "clipWave": {
+        "role": "neutral",
+        "displayName": "N8 Waveform",
+        "canonical": "#C8C8C8",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "playhead": {
+        "role": "tertiary",
+        "displayName": "Chart Red Playhead",
+        "canonical": "#AF363C",
+        "tonalRamp": [
+          "#AF363C"
+        ]
+      },
+      "timelineTrack": {
+        "role": "neutral",
+        "displayName": "Sub-chart Well (track lane)",
+        "canonical": "#1C1C1C",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      },
+      "neutral65": {
+        "role": "neutral",
+        "displayName": "N6.5",
+        "canonical": "#A0A0A0",
+        "tonalRamp": [
+          "#1C1C1C",
+          "#343434",
+          "#555555",
+          "#7A7A79",
+          "#A0A0A0",
+          "#C8C8C8",
+          "#F3F3F2"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "sans": {
+        "displayName": "UI Sans",
+        "purpose": "12px root UI text; 14px/550 titles; 11px labels; 15px/650 wordmark."
+      },
+      "mono": {
+        "displayName": "Tabular Mono",
+        "purpose": "Timecode, rasters, rates, revisions, paths and code, with tabular figures."
+      }
+    },
+    "shadows": [
+      {
+        "name": "modal",
+        "value": "0 20px 80px #0006",
+        "purpose": "Native modal dialogs only, over an 80% sub-chart backdrop."
+      },
+      {
+        "name": "ladder-selected",
+        "value": "inset 0 -2px var(--color-background)",
+        "purpose": "Seam between the selected ladder patch and its white 9.5 selection bar."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-state",
+        "value": "background 0.12s, border-color 0.12s",
+        "purpose": "Button hover/active fills; disabled under prefers-reduced-motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "narrow",
+        "value": "560px"
+      },
+      {
+        "name": "stacked",
+        "value": "900px"
+      },
+      {
+        "name": "compact-desktop",
+        "value": "1180px"
+      },
+      {
+        "name": "desktop-medium",
+        "value": "1200px"
+      }
+    ],
+    "layout": {
+      "topBar": "40px",
+      "mediaPool": "240px",
+      "inspector": "340px",
+      "splitter": "6px",
+      "timeline": "min(300px, 42vh)",
+      "deliveryRail": "clamp(174px, 16vw, 240px)"
+    }
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "Default transparent action; hover fills N3.5.",
+      "html": "<button class=\"ds-btn\">适配</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:6px 10px;border:1px solid transparent;border-radius:var(--radius);background:transparent;color:var(--color-text);font:12px/1.3 var(--font-sans);transition:background .12s,border-color .12s;cursor:pointer}.ds-btn:hover{background:var(--color-raised);border-color:var(--color-border)}.ds-btn:active{background:var(--color-border)}.ds-btn:focus-visible{outline:2px solid var(--color-focus);outline-offset:-2px}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "primaryButton",
+      "description": "N8 fill for the single committing action.",
+      "html": "<button class=\"ds-btn-primary\">提交整片交付</button>",
+      "css": ".ds-btn-primary{min-height:32px;padding:6px 10px;border:1px solid var(--color-focus);border-radius:var(--radius);background:var(--color-primary);color:var(--color-background);font:650 12px/1.3 var(--font-sans);transition:background .12s;cursor:pointer}.ds-btn-primary:hover{background:var(--color-focus)}.ds-btn-primary:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}"
+    },
+    {
+      "name": "Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Sub-chart well input with N3.5 border.",
+      "html": "<label class=\"ds-field\"><span>片段名称</span><input class=\"ds-input\" value=\"色域渐变\"></label>",
+      "css": ".ds-field{display:flex;flex-direction:column;gap:4px;font:11px var(--font-sans);color:var(--color-muted)}.ds-input{min-height:32px;padding:6px 9px;border:1px solid var(--color-border);border-radius:var(--radius);background:var(--color-background);color:var(--color-text);font:12px var(--font-sans)}.ds-input:hover{border-color:var(--color-scrollbar)}.ds-input:focus-visible{outline:2px solid var(--color-focus);outline-offset:-2px}"
+    },
+    {
+      "name": "Page Tabs",
+      "kind": "nav",
+      "refersTo": "",
+      "description": "Full-height square tabs with a white underline on the current page.",
+      "html": "<nav class=\"ds-tabs\"><button>作品</button><button aria-current=\"page\">剪辑</button><button>代码</button><button>声音</button><button>交付</button><button>任务</button></nav>",
+      "css": ".ds-tabs{display:flex;height:40px;background:var(--color-background);border-bottom:1px solid var(--color-border)}.ds-tabs button{height:100%;padding:0 10px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--color-muted);font:12px var(--font-sans);cursor:pointer}.ds-tabs button:hover{color:var(--color-text);background:var(--color-raised)}.ds-tabs button[aria-current]{color:var(--color-text);background:var(--color-surface);border-bottom-color:var(--color-focus)}.ds-tabs button:focus-visible{outline:2px solid var(--color-focus);outline-offset:-2px}"
+    },
+    {
+      "name": "Engine and State Chips",
+      "kind": "chip",
+      "refersTo": "",
+      "description": "Text preceded by a 6px square chart patch; no fill, border or radius.",
+      "html": "<span class=\"ds-chip\" style=\"--patch:var(--color-clipWgsl)\">WGSL</span> <span class=\"ds-chip\" style=\"--patch:var(--color-warning)\">等待</span> <span class=\"ds-chip\" style=\"--patch:var(--color-success)\">已修改</span>",
+      "css": ".ds-chip{display:inline-flex;align-items:center;gap:5px;color:var(--color-text);font:11px var(--font-sans)}.ds-chip::before{content:\"\";width:6px;height:6px;background:var(--patch,var(--color-muted))}"
+    },
+    {
+      "name": "Monitor Ladder",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Six-patch radio group that sets the monitor surround.",
+      "html": "<div class=\"ds-ladder\" role=\"radiogroup\" aria-label=\"监视器背景\"><input type=\"radio\" name=\"ds-l\" aria-label=\"白 9.5\" style=\"background:var(--color-text)\"><input type=\"radio\" name=\"ds-l\" aria-label=\"N8\" style=\"background:var(--color-primary)\"><input type=\"radio\" name=\"ds-l\" aria-label=\"N6.5\" style=\"background:var(--color-neutral65)\"><input type=\"radio\" name=\"ds-l\" aria-label=\"N5\" style=\"background:var(--color-scrollbar)\"><input type=\"radio\" name=\"ds-l\" aria-label=\"N3.5\" style=\"background:var(--color-border)\"><input type=\"radio\" name=\"ds-l\" aria-label=\"黑 2\" checked style=\"background:var(--color-previewBackground)\"></div>",
+      "css": ".ds-ladder{display:inline-flex;padding:4px;background:var(--color-background)}.ds-ladder input{appearance:none;width:24px;height:24px;margin:0;border:0;border-inline:1px solid var(--color-background);border-block:5px solid var(--color-background);border-radius:0;cursor:pointer}.ds-ladder input:checked{box-shadow:inset 0 -2px var(--color-background);border-bottom-color:var(--color-text)}.ds-ladder input:focus-visible{outline:2px solid var(--color-focus);outline-offset:2px}"
+    },
+    {
+      "name": "Timeline Clip",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "Neutral clip body carrying engine and agent-feedback chips.",
+      "html": "<div class=\"ds-clip\"><strong>色域渐变</strong><span><i style=\"--patch:var(--color-clipWgsl)\"></i>WGSL <i style=\"--patch:var(--color-warning)\"></i>等待</span></div>",
+      "css": ".ds-clip{display:flex;flex-direction:column;width:220px;padding:3px 8px;background:var(--color-raised);border:1px solid var(--color-scrollbar);border-radius:2px;color:var(--color-text);font:12px var(--font-sans)}.ds-clip:hover{border-color:var(--color-text)}.ds-clip span{display:flex;gap:6px;align-items:center;font-size:10px}.ds-clip i{width:6px;height:6px;background:var(--patch)}"
+    },
+    {
+      "name": "Notice",
+      "kind": "custom",
+      "refersTo": "",
+      "description": "N3.5 band with a square state patch before the text.",
+      "html": "<div class=\"ds-notice\">队列读取失败，正在重试。</div>",
+      "css": ".ds-notice{display:flex;gap:6px;align-items:center;padding:8px 16px;background:var(--color-raised);color:var(--color-text);font:12px var(--font-sans)}.ds-notice::before{content:\"\";width:7px;height:7px;flex-shrink:0;background:var(--color-danger)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "色卡中性阶 · Neutral Ladder",
+    "overview": "The surround is an instrument, not a theme. ChromaScript is a local Chinese procedural-picture workstation laid out as one fixed NLE shell: a 40px top bar and a viewport-height frame in which six pages (作品/剪辑/代码/声音/交付/任务) swap. The picture is the only expressive surface; every piece of chrome is a grey taken from the ColorChecker neutral row, so the chrome never biases a colour judgement.\n\nHue is a measurement, never decoration. It appears only as small square chart-patch swatches beside neutral text: engine identity, job/feedback state and the timeline playhead. Panels are flat, separated by 1px seams, with square panel edges, compact 12px type and tabular mono figures. Original ACEScg values and display-rendered previews are always labelled as different things.",
+    "keyCharacteristics": [
+      "Six neutral-row greys plus one sub-chart well; no tinted chrome.",
+      "Hue only as 6–7px square patches next to a text label.",
+      "Live six-patch monitor-surround ladder in the top bar.",
+      "Viewport-height frame on desktop; each pane scrolls itself.",
+      "Flat 1px seams, square panel edges, 4px control corners.",
+      "12px Chinese system sans for UI, tabular mono for numbers, paths, code and timecode."
+    ],
+    "rules": [
+      {
+        "name": "The Neutral Row Rule",
+        "body": "Every chrome grey is one of the six neutral-row patches or the sub-chart well. A new surface reuses an existing token; it never mixes a new grey or tints a neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Patch Rule",
+        "body": "Hue appears only as a small square patch (6–7px, square corners) beside a text label that carries the meaning. State is never a coloured side bar, coloured text, a tinted background or a pill.",
+        "section": "colors"
+      },
+      {
+        "name": "The Surround Rule",
+        "body": "The six ladder patches change only `--monitor-surround` (program monitor, code previews, motion surfaces). Controls, captions and measurements keep fixed contrasting grounds.",
+        "section": "colors"
+      },
+      {
+        "name": "The Visible Units Rule",
+        "body": "Technical values keep their units and identifiers (\"1920 × 1080 · 30/1 fps\", \"sRGB 显示预览 · ACES 2.0\") in mono or beside the figure. Never round away rational rates.",
+        "section": "typography"
+      },
+      {
+        "name": "The Seam Rule",
+        "body": "Panels separate with a 1px N3.5 seam or the 1px gap trick, never with cards, shadows or margins between floating boxes.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** take every grey from the neutral-row tokens and regenerate/check `tokens.css` with `scripts/design_tokens.py` whenever the frontmatter changes.",
+      "**Do** mark engine, state and playhead with a square patch beside text.",
+      "**Do** keep desktop pages inside the viewport frame with per-pane scrolling, and let ≤900px stack in document flow.",
+      "**Do** label display-rendered previews by their transform and say where original ACEScg values live.",
+      "**Do** show actual measured values and verified format combinations; keep unavailable options visible with a reason.",
+      "**Do** keep visible 2px focus outlines, native selects and reduced-motion support."
+    ],
+    "donts": [
+      "**Don't** introduce a hue accent, tinted panel, gradient or coloured text in chrome; hue belongs to the picture and the patches.",
+      "**Don't** add cards, pill badges, stage strips or long scrolling form pages on desktop.",
+      "**Don't** round panel edges or put shadows on anything but native modal dialogs.",
+      "**Don't** let the monitor ladder recolour controls, captions or measurements.",
+      "**Don't** present a display preview as original ACEScg data, or certify precision/codec support from names alone."
+    ]
+  }
+}

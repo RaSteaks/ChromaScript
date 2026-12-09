@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 
 // Keep the real renderer and media decoder; only throttle frame notifications,
 // as a busy/slow preview can do. Sound must not stop at the old 500 ms watchdog.
@@ -127,7 +127,7 @@ test("continuous audio survives sparse video updates without repeated seeks", as
     },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })

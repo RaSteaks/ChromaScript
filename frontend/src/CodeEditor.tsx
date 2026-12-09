@@ -25,11 +25,15 @@ const theme = EditorView.theme(
       borderColor: "var(--color-border)",
     },
     ".cm-activeLine, .cm-activeLineGutter": {
-      backgroundColor: "var(--color-raised)",
+      backgroundColor: "var(--color-surface)",
     },
     "&.cm-focused": {
       outline: "2px solid var(--color-focus)",
       outlineOffset: "-2px",
+    },
+    ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--color-focus)" },
+    ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
+      backgroundColor: "var(--color-surface)",
     },
     ".cm-scroller": { overflow: "auto", scrollbarGutter: "stable" },
   },
@@ -40,8 +44,8 @@ const extensions = [
   syntaxHighlighting(
     HighlightStyle.define([
       { tag: tags.keyword, color: "var(--color-primary)" },
-      { tag: tags.string, color: "var(--color-success)" },
-      { tag: [tags.number, tags.bool], color: "var(--color-warning)" },
+      { tag: tags.string, color: "var(--color-muted)" },
+      { tag: [tags.number, tags.bool], color: "var(--color-text)" },
       { tag: tags.comment, color: "var(--color-muted)" },
       {
         tag: [tags.typeName, tags.function(tags.variableName)],
@@ -59,7 +63,8 @@ export const CodeEditor = memo(function CodeEditor({
   language = "typescript",
   editable = true,
 }: {
-  language?: "typescript" | "wgsl";
+  // Python has no bundled grammar: plain text beats a misleading JS parse.
+  language?: "typescript" | "wgsl" | "python";
   editable?: boolean;
   value: string;
   onChange: (value: string) => void;
@@ -74,7 +79,11 @@ export const CodeEditor = memo(function CodeEditor({
         : []),
       EditorView.contentAttributes.of({
         "aria-label":
-          language === "wgsl" ? "WGSL 场景代码" : "动画 TypeScript 代码",
+          language === "wgsl"
+            ? "WGSL 场景代码"
+            : language === "python"
+              ? "动画 Python 代码"
+              : "动画 TypeScript 代码",
         "aria-describedby":
           language === "wgsl" ? "code-help" : "motion-code-help",
       }),
@@ -94,7 +103,7 @@ export const CodeEditor = memo(function CodeEditor({
         editable={editable}
         // WGSL uses the same editor without applying an incorrect JavaScript grammar.
         extensions={editorExtensions}
-        height="540px"
+        height="100%"
         indentWithTab={false}
         onCreateEditor={(view) => {
           // CodeMirror keeps its scroll wrapper at tabindex=-1 by default.

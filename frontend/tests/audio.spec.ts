@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 // The former modal now has retained material/timeline tabs in the Sound stage.
@@ -20,7 +20,7 @@ test("project audio import, synthesis, drafts, conflicts and accessibility", asy
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
-    .getByRole("button", { name: "项目音频", exact: true })
+    .getByRole("button", { name: "声音", exact: true })
     .press("Enter");
   await page.getByRole("button", { name: "音频素材", exact: true }).click();
   const editor = page.locator(".project-audio");
@@ -74,9 +74,9 @@ test("project audio import, synthesis, drafts, conflicts and accessibility", asy
   expect(saved.timeline.clips[0].gain_db).toBe(-12);
   await editor.getByLabel("时间线起点（秒）", { exact: true }).fill("0.1");
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
-  await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await expect(
     editor.getByLabel("时间线起点（秒）", { exact: true }),
   ).toHaveValue("0.1");
@@ -137,7 +137,7 @@ test("audio loading failures and pending writes preserve the editor", async ({
       json: { error: { message: "音频服务暂时不可用" } },
     }),
   );
-  await page.getByRole("button", { name: "项目音频", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await page.getByRole("button", { name: "音频素材", exact: true }).click();
   const editor = page.locator(".project-audio");
   await expect(editor.getByRole("alert")).toContainText("音频服务暂时不可用");

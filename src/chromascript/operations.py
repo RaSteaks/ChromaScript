@@ -31,7 +31,9 @@ REGISTRY: dict[str, Operation] = {}
 
 def operation(description: str, *, serialized: bool = True) -> Callable[..., Any]:
     def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
-        hints = get_type_hints(function)
+        # Annotated carries Pydantic bounds/strictness for scalar operation inputs.
+        # Dropping extras here would silently remove them from all three transports.
+        hints = get_type_hints(function, include_extras=True)
         # Reflection is the dynamic boundary; Pydantic validates the derived contracts.
         fields: dict[str, Any] = {}
         for name, parameter in inspect.signature(function).parameters.items():

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import type { MotionSpec } from "../src/types";
 
 // Only compile source and execute the shared renderer in headless WebKit.

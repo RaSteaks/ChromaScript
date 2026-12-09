@@ -48,29 +48,28 @@ export function PreviewTimeline({
                 : "播放实时预览"
           }
         >
-          {playing ? <Pause size={15} /> : <Play size={15} />}
-          {playing ? "暂停" : "播放"}
+          {playing ? <Pause size={14} /> : <Play size={14} />}
         </Button>
         <Button
           disabled={disabled}
           aria-label={animation ? "回到动画首帧" : "回到首帧"}
           onClick={() => onSeek(0)}
         >
-          <SkipBack size={15} />
+          <SkipBack size={14} />
         </Button>
         <Button
           disabled={disabled || current === 0}
           aria-label={animation ? "上一帧动画" : "上一帧"}
           onClick={() => onSeek(Math.max(0, current - 1))}
         >
-          <StepBack size={15} />
+          <StepBack size={14} />
         </Button>
         <Button
           disabled={disabled || current === last}
           aria-label={animation ? "下一帧动画" : "下一帧"}
           onClick={() => onSeek(Math.min(last, current + 1))}
         >
-          <StepForward size={15} />
+          <StepForward size={14} />
         </Button>
         <span className="mono">
           {current} / {last}

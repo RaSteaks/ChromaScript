@@ -10,6 +10,7 @@ import numpy as np
 from .encoding import check_image_metadata
 from .errors import ChromaError
 from .images import read_image, write_image
+from .models import MotionRenderSettings
 from .motion import MotionOutput, MotionSpec
 from .motion_color import decode_float_frame
 from .presets import builtins
@@ -24,12 +25,12 @@ class PreparedFrame:
 
 
 def prepare_float_frame(
-    index: int, raw: Path, spec: MotionSpec, output: MotionOutput,
+    index: int, raw: Path, spec: MotionSpec | MotionRenderSettings, output: MotionOutput,
     config_hash: str, master: Path | None = None,
 ) -> PreparedFrame:
     start = monotonic()
     pixels = decode_float_frame(raw.read_bytes(), spec.width, spec.height,
-                                output.render_scale, spec.source_color_space)
+                                output.render_scale, spec.source_color_space if isinstance(spec, MotionSpec) else "ACEScg")
     seconds = {"float_decode": monotonic() - start}
     if master is None:
         return PreparedFrame(index, pixels, None, seconds)

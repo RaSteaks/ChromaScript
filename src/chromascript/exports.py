@@ -314,7 +314,7 @@ def motion_bundle(job: dict[str, Any], snapshot: dict[str, Any]) -> RenderBundle
     """Derive external storage exclusively from a checksummed, frozen motion snapshot."""
     if (
         snapshot.get("storage_layout") != DESTINATION_LAYOUT
-        or snapshot.get("engine") not in {"three-float-v1", "remotion-sdr-v1"}
+        or snapshot.get("engine") not in {"three-float-v1", "remotion-sdr-v1", "python-float-v1", "sequence-v1"}
         or job.get("kind") != "motion"
         or hashlib.sha256(canonical(snapshot).encode()).hexdigest() != job["snapshot_hash"]
     ):

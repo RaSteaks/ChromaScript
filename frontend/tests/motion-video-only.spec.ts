@@ -1,5 +1,5 @@
 import { openDelivery } from "./workspace-navigation";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 test("video-only mode preserves master settings and exports without EXR; accessibility", async ({
@@ -24,7 +24,7 @@ test("video-only mode preserves master settings and exports without EXR; accessi
     spec: { ...blank.scene, width: 32, height: 18, frames: 3 },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })

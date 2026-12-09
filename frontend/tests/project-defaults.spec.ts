@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { openDelivery } from "./workspace-navigation";
 
@@ -42,13 +42,14 @@ for (const layout of ["legacy", "project-folders"] as const) {
       [`wgsl:${scene.record.id}`, "#delivery-directory"],
       [`motion:${motion.record.id}`, "#motion-directory"],
     ]) {
+      await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "代码", exact: true }).click();
       await page.getByLabel("当前作品", { exact: true }).selectOption(work);
       await openDelivery(page);
       const directory = page.locator(field);
       await expect(directory).toHaveValue(expected);
       const chosen = `${options.default_directory}/chosen-${layout}`;
       await directory.fill(chosen);
-      await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+      await page.getByRole("button", { name: "声音", exact: true }).click();
       await openDelivery(page);
       await expect(directory).toHaveValue(chosen);
       const reset = page.getByRole("button", { name: "使用默认位置", exact: true });

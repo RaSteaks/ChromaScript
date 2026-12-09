@@ -26,7 +26,7 @@ def estimate_storage(
     volume = destination
     while not volume.exists():
         volume = volume.parent
-    floating = engine == "three-float-v1"
+    floating = engine != "remotion-sdr-v1"
     pixels, count = settings.width * settings.height, settings.frames
     duration = Fraction(count * settings.fps.denominator, settings.fps.numerator)
     master_frame = pixels * 4 * (output.master_bit_depth or 0) // 8 if floating else 0
@@ -90,7 +90,7 @@ def estimate_storage(
     final = master + video + audio_bytes + auxiliary
     if floating:
         # EXR and video stream together with one raw transport per float producer.
-        gpu_video = output.master_bit_depth is None and output.video_processing == "auto"
+        gpu_video = engine == "three-float-v1" and output.master_bit_depth is None and output.video_processing == "auto"
         intermediate = 0 if gpu_video else pixels * 16 * output.render_scale**2 * min(output.render_workers, count)
         peak = final + intermediate
     else:

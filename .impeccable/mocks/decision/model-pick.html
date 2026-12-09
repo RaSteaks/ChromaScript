@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Neutral Ladder</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:#1C1C1C;color:#C8C8C8;font:13px/1.4 "PingFang SC",system-ui,sans-serif}
+.mono{font-family:"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
+.lbl{font-size:11px;color:#7A7A79}
+header{height:38px;display:flex;align-items:center;gap:16px;padding:0 14px;background:#353535}
+.ladder{display:flex;gap:0;margin-left:10px}.ladder i{width:14px;height:14px;display:block}
+.pages{display:flex;margin-left:24px}.pages span{padding:9px 14px;color:#A0A0A0}.pages span.on{color:#F3F3F3;box-shadow:inset 0 -2px #C8C8C8}
+.st{margin-left:auto;color:#A0A0A0}
+.main{display:grid;grid-template-columns:240px 1fr 340px;height:540px}
+.pool{background:#262626;padding:12px}.pool .r{display:grid;grid-template-columns:12px 1fr auto;gap:8px;align-items:center;padding:6px}
+.sw{width:10px;height:10px;display:block}
+.pool .r.on{background:#353535}
+.mon{background:#555555;display:flex;flex-direction:column;padding:14px}
+.pic{flex:1;background:linear-gradient(90deg,#0d0d0d,#ff2e8a 45%,#ff63b0 60%,#2a1a9a 88%,#0a2fd0)}
+.read{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;margin-top:10px;background:#353535}
+.read div{background:#2B2B2B;padding:8px 10px}.read strong{display:block;font-size:15px;color:#F3F3F3}
+.insp{background:#262626;padding:14px;display:flex;flex-direction:column;gap:12px}
+.kv{display:grid;grid-template-columns:70px 1fr;row-gap:6px}
+.box{background:#1C1C1C;padding:10px;color:#A0A0A0;height:70px;border:1px solid #353535}
+.btn{align-self:flex-start;background:#C8C8C8;color:#1C1C1C;padding:6px 14px;font-weight:600}
+.fb{border-left:2px solid #A0A0A0;padding-left:8px;color:#A0A0A0}
+.tl{height:322px;background:#1C1C1C;border-top:1px solid #353535;position:relative}
+.ruler{height:24px;margin-left:70px;display:flex;background:#262626}.ruler span{flex:1;font-size:10px;color:#7A7A79;padding:5px;border-left:1px solid #353535}
+.lane{display:flex;height:52px;border-bottom:1px solid #262626}.lane .h{width:70px;background:#262626;padding:17px 12px;color:#A0A0A0}
+.tr{flex:1;position:relative}
+.c{position:absolute;top:5px;bottom:5px;background:#555555;padding:6px 8px;color:#F3F3F3;font-size:12px;display:flex;gap:6px}
+.c small{color:#C8C8C8;font-size:10px}
+.c.sel{outline:1px solid #F3F3F3}
+.ph{position:absolute;left:520px;top:0;bottom:0;width:1px;background:#F3F3F3}
+</style></head><body>
+<header><b style="color:#F3F3F3">ChromaScript</b>
+<div class="ladder"><i style="background:#F3F3F3"></i><i style="background:#C8C8C8"></i><i style="background:#A0A0A0"></i><i style="background:#7A7A79"></i><i style="background:#555555"></i><i style="background:#353535"></i></div>
+<nav class="pages"><span>媒体</span><span class="on">剪辑</span><span>代码</span><span>声音</span><span>交付</span><span>任务</span></nav>
+<span class="st">Agent · Claude Code 在线 · 1 条反馈处理中</span></header>
+<div class="main">
+<aside class="pool"><p class="lbl" style="margin-bottom:8px">媒体池</p>
+<div class="r"><i class="sw" style="background:#5D8AA8"></i><span>广色域渐变</span><span class="mono lbl">WGSL</span></div>
+<div class="r on"><i class="sw" style="background:#6A8E4F"></i><span>Python 光带</span><span class="mono lbl">PY</span></div>
+<div class="r"><i class="sw" style="background:#5E5C9A"></i><span>HDR 光能渐变</span><span class="mono lbl">THREE</span></div>
+<div class="r"><i class="sw" style="background:#C6A33F"></i><span>React 片头</span><span class="mono lbl">SDR</span></div></aside>
+<section class="mon"><div class="pic"></div>
+<div class="read mono"><div><span class="lbl">时码</span><strong>00:00:03:12</strong></div><div><span class="lbl">原始 ACEScg 最大值</span><strong>3.02 · 0.18 · 1.00</strong></div><div><span class="lbl">显示</span><strong>sRGB 副本</strong></div><div><span class="lbl">源帧</span><strong>42 / 149</strong></div></div></section>
+<aside class="insp"><p class="lbl">片段</p>
+<div class="kv"><span class="lbl">作品</span><span>Python 光带</span><span class="lbl">修订</span><span class="mono">a29dd6</span><span class="lbl">入点</span><span class="mono">00:00:02:00</span><span class="lbl">时长</span><span class="mono">60 帧</span></div>
+<p class="lbl">反馈给 Agent</p><div class="box">让光带在 2 秒后加速……</div><span class="btn">发送</span>
+<div class="fb">处理中 · 光带更窄，结尾淡出</div></aside></div>
+<section class="tl"><div class="ruler"><span>00:00</span><span>00:01</span><span>00:02</span><span>00:03</span><span>00:04</span><span>00:05</span><span>00:06</span><span>00:07</span></div>
+<div class="lane"><div class="h">V2</div><div class="tr"><div class="c" style="left:640px;width:200px"><i class="sw" style="background:#5D8AA8"></i>叠加标题</div></div></div>
+<div class="lane"><div class="h">V1</div><div class="tr"><div class="c" style="left:0;width:290px"><i class="sw" style="background:#5D8AA8"></i>广色域渐变</div><div class="c sel" style="left:292px;width:330px"><i class="sw" style="background:#6A8E4F"></i>Python 光带 <small>处理中</small></div><div class="c" style="left:624px;width:300px"><i class="sw" style="background:#5E5C9A"></i>HDR 光能渐变</div></div></div>
+<div class="lane"><div class="h">A1</div><div class="tr"><div class="c" style="left:145px;width:720px;background:#353535">节拍</div></div></div>
+<div class="ph"></div></section>
+</body></html>

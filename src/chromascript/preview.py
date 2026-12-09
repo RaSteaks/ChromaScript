@@ -41,7 +41,7 @@ class LivePreviewRequest(Model):
         )
 
 
-def preview_image(image: NDArray[np.float32]) -> dict[str, Any]:
+def preview_png(image: NDArray[np.float32]) -> bytes:
     """Encode only a display copy; alpha bypasses OCIO and stays unassociated."""
     display = transform(image, "sRGB")
     pixels = np.rint(np.clip(display, 0, 1) * 255).astype(np.uint8)
@@ -50,8 +50,12 @@ def preview_image(image: NDArray[np.float32]) -> dict[str, Any]:
     stream = BytesIO()
     # Fast in-memory PNG avoids EXR I/O, durable artifact records and video encoding.
     Image.fromarray(pixels).save(stream, format="PNG", pnginfo=metadata, compress_level=1)
+    return stream.getvalue()
+
+
+def preview_image(image: NDArray[np.float32]) -> dict[str, Any]:
     return {
-        "data": base64.b64encode(stream.getvalue()).decode("ascii"),
+        "data": base64.b64encode(preview_png(image)).decode("ascii"),
         "mime_type": "image/png",
         "width": image.shape[1],
         "height": image.shape[0],

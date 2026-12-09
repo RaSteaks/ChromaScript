@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -116,7 +116,7 @@ with sqlite3.connect((Path(os.environ["CHROMASCRIPT_SYNC_WORKSPACE"]) / "state.s
   }
 
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })
@@ -403,7 +403,7 @@ test("IME, inactive views and hidden tabs pause reads and immediately recheck on
   const inactiveAt = reads;
   await page.waitForTimeout(1200);
   expect(reads).toBe(inactiveAt);
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await expect(editor(page)).toContainText("返回动画页的外部代码");
 
   // Model document lifecycle explicitly; headless multi-page focus does not

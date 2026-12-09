@@ -1,6 +1,5 @@
-// Five-stage navigation includes Sound before delivery.
 import { openExamples } from "./workspace-navigation";
-import { test, expect, type Page, type Locator } from "@playwright/test";
+import { test, expect, type Page, type Locator } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import type { ColorAppearance, SceneReply } from "../src/types";
@@ -201,9 +200,9 @@ test("cancel, Escape and navigation preserve original negative and HDR floats", 
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("颜色 R", { exact: true })).toHaveValue("");
   await page.getByLabel("颜色 R", { exact: true }).fill("-0.25");
-  await page.getByRole("button", { name: "4. 设置交付", exact: true }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
   if ((await page.locator(".color-advanced").getAttribute("open")) === null)
     await page.locator(".color-advanced summary").click();
@@ -220,10 +219,10 @@ test("incomplete RGB drafts survive stage and MCP navigation and guard replaceme
   await page.getByLabel("颜色 R", { exact: true }).fill("");
   // Each view unmounts ColorField. Preserve the raw input and its error rather
   // than rebuilding it from the last valid numeric RGB stored in the scene.
-  for (const name of ["4. 设置交付", "5. 任务与成果", "1. 选择作品"]) {
+  for (const name of ["交付", "任务", "作品"]) {
     await page.getByRole("button", { name, exact: true }).click();
     await page
-      .getByRole("button", { name: "2. 编辑与预览", exact: true })
+      .getByRole("button", { name: "代码", exact: true })
       .click();
     if ((await page.locator(".color-advanced").getAttribute("open")) === null)
       await page.locator(".color-advanced summary").click();
@@ -234,7 +233,7 @@ test("incomplete RGB drafts survive stage and MCP navigation and guard replaceme
     );
   }
   await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   if ((await page.locator(".color-advanced").getAttribute("open")) === null)
     await page.locator(".color-advanced summary").click();
   await expect(page.getByLabel("颜色 R", { exact: true })).toHaveValue("");
@@ -252,14 +251,14 @@ test("incomplete RGB drafts survive stage and MCP navigation and guard replaceme
     (await call<SceneReply>("get_scene", { scene_id: created.record.id }))
       .revision_id,
   ).toBe(created.revision_id);
-  await page.getByRole("button", { name: "1. 选择作品", exact: true }).click();
+  await page.getByRole("button", { name: "作品", exact: true }).click();
   await openExamples(page);
   await page.getByRole("button", { name: /广色域渐变/ }).click();
   const discard = page.getByRole("dialog", { name: "保留未保存修改" });
   await expect(discard).toBeVisible();
   await discard.getByRole("button", { name: "继续编辑", exact: true }).click();
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
   if ((await page.locator(".color-advanced").getAttribute("open")) === null)
     await page.locator(".color-advanced summary").click();

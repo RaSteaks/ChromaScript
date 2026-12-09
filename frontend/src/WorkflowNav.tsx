@@ -1,47 +1,34 @@
 import { Button } from "./components";
 
 export const WORKFLOW = [
-  { id: "scene", label: "选择作品" },
-  { id: "preview", label: "编辑与预览" },
-  // Project-level sound decisions precede freezing delivery snapshots.
+  { id: "scene", label: "作品" },
+  { id: "edit", label: "剪辑" },
+  { id: "preview", label: "代码" },
   { id: "sound", label: "声音" },
-  { id: "delivery", label: "设置交付" },
-  { id: "jobs", label: "任务与成果" },
+  { id: "delivery", label: "交付" },
+  { id: "jobs", label: "任务" },
 ] as const;
 export type WorkflowStep = (typeof WORKFLOW)[number]["id"];
 
-/** One stage strip serves WGSL, Three.js and React without replacing their editing sessions. */
 export function WorkflowNav({
   step,
   onChange,
-  descriptions,
 }: {
-  step: WorkflowStep;
+  step?: WorkflowStep;
   onChange: (step: WorkflowStep) => void;
-  descriptions: string[];
 }) {
   return (
-    <nav className="workflow-nav" aria-label="创作流程">
-      <ol>
-        {WORKFLOW.map((item, index) => (
-          <li key={item.id}>
-            <Button
-              className={"workflow-step " + (step === item.id ? "current" : "")}
-              aria-current={step === item.id ? "step" : undefined}
-              aria-label={`${index + 1}. ${item.label}`}
-              onClick={() => onChange(item.id)}
-            >
-              <span className="step-number" aria-hidden="true">
-                {String(index + 1).padStart(2, "0")}
-              </span>
-              <span className="step-copy">
-                <strong>{item.label}</strong>
-                <small>{descriptions[index]}</small>
-              </span>
-            </Button>
-          </li>
-        ))}
-      </ol>
+    <nav className="page-tabs" aria-label="创作流程">
+      {WORKFLOW.map((item, index) => (
+        <Button
+          key={item.id}
+          aria-current={step === item.id ? "page" : undefined}
+          title={`${item.label} (Shift+${index + 1})`}
+          onClick={() => onChange(item.id)}
+        >
+          {item.label}
+        </Button>
+      ))}
     </nav>
   );
 }

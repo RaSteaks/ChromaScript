@@ -1,3 +1,8 @@
+import { useMotionCatalog } from "./motionCatalog";
+import { ShortcutHelp } from "./ShortcutHelp";
+import { AgentQueue, useProjectFeedback } from "./AgentQueue";
+import type { ClipFeedback } from "./ClipInspector";
+import { MonitorLadder, useMonitorSurround } from "./MonitorLadder";
 import { JobElapsed } from "./JobElapsed";
 import {
   useCallback,
@@ -17,11 +22,10 @@ import {
   Copy,
   FileImage,
   Film,
-  Layers,
+  FolderPlus,
   Play,
   RefreshCw,
   Save,
-  Settings2,
 } from "lucide-react";
 import { artifactUrl, call, connect } from "./api";
 import { observeJobs } from "./jobEvents";
@@ -40,6 +44,8 @@ import { CodeEditor } from "./CodeEditor";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
 import { SoundWorkspace } from "./SoundWorkspace";
+import { SequenceEditor } from "./SequenceEditor";
+import { SequenceDelivery } from "./SequenceDelivery";
 import { WorkflowNav, WORKFLOW, type WorkflowStep } from "./WorkflowNav";
 import { DeliveryEditor } from "./DeliveryEditor";
 import { DeliveryDestination } from "./DeliveryDestination";
@@ -57,6 +63,8 @@ import {
   Field,
   Modal,
   Notice,
+  Toast,
+  Disclosure,
   PreviewPanel,
   Textarea,
 } from "./components";
@@ -130,22 +138,87 @@ export default function App() {
     setStep("preview");
   }, []);
   // Steps are views over the same drafts, not destructive wizard transitions.
-  const [step, setStep] = useState<WorkflowStep>("scene");
+  const [step, setStep] = useState<WorkflowStep>("edit");
   const [soundDirty, setSoundDirty] = useState(false);
+  const [sequenceDirty, setSequenceDirty] = useState(false);
+  const [deliveryTarget, setDeliveryTarget] = useState<"sequence" | "work">(
+    "sequence",
+  );
+  const [shortcuts, setShortcuts] = useState(false);
+  const [libraryBody, setLibraryBody] = useState<HTMLDivElement | null>(null);
+  const [jobActions, setJobActions] = useState<HTMLDivElement | null>(null);
   const stepHeading = useRef<HTMLHeadingElement>(null);
-  const previousStep = useRef(step);
+  const previousPage = useRef({ step, tab });
   useEffect(() => {
     document.title = `${tab === "mcp" ? "MCP 接口" : WORKFLOW.find((item) => item.id === step)?.label} · ChromaScript`;
-    if (tab === "workspace" && previousStep.current !== step) {
-      stepHeading.current?.focus();
-      previousStep.current = step;
+    if (
+      tab === "workspace" &&
+      (previousPage.current.step !== step || previousPage.current.tab !== tab)
+    ) {
+      stepHeading.current?.focus({ preventScroll: true });
+      stepHeading.current?.closest("main")?.scrollTo(0, 0);
     }
+    previousPage.current = { step, tab };
   }, [step, tab]);
   const [caps, setCaps] = useState<Capability | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [projectLoading, setProjectLoading] = useState(false);
   const [connectionEpoch, setConnectionEpoch] = useState(0);
   const [projectId, setProjectId] = useState("");
+  const catalog = useMotionCatalog(
+    projectId,
+    motionSession.record?.revision_id,
+  );
+  const [surround, setSurround] = useMonitorSurround();
+  const [queueRefresh, setQueueRefresh] = useState(0);
+  const feedback = useProjectFeedback(projectId, queueRefresh);
+  const [clipNames, setClipNames] = useState<
+    Record<string, { name: string; engine: string }>
+  >({});
+  const [feedbackTarget, setFeedbackTarget] = useState<{
+    project: string;
+    item: ClipFeedback;
+  } | null>(null);
+  const navigate = useCallback(
+    (page: WorkflowStep) => {
+      if (page === "delivery") {
+        if (step === "edit") setDeliveryTarget("sequence");
+        if (step === "preview") setDeliveryTarget("work");
+      }
+      setTab("workspace");
+      setStep(page);
+    },
+    [step],
+  );
+  useEffect(() => {
+    const switchPage = (event: KeyboardEvent) => {
+      if (
+        event.altKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.isComposing ||
+        !(event.target instanceof HTMLElement) ||
+        event.target.closest(
+          "input,textarea,select,[contenteditable=true],.cm-editor,[role=dialog],dialog",
+        ) ||
+        document.querySelector("dialog[open],[role=dialog][aria-modal=true]")
+      )
+        return;
+      if (event.key === "?") {
+        event.preventDefault();
+        setShortcuts(true);
+        return;
+      }
+      if (!event.shiftKey) return;
+      const index = /^Digit([1-6])$/.exec(event.code)?.[1];
+      if (index) {
+        event.preventDefault();
+        navigate(WORKFLOW[Number(index) - 1].id);
+      }
+    };
+    window.addEventListener("keydown", switchPage);
+    return () => window.removeEventListener("keydown", switchPage);
+  }, [navigate]);
   const [scenes, setScenes] = useState<SceneRecord[]>([]);
   const [sceneId, setSceneId] = useState("");
   const [saved, setSaved] = useState<SceneReply | null>(null);
@@ -250,7 +323,7 @@ export default function App() {
   }, []);
   const dirty =
     !!draft && !!saved && (incompleteColor || draftRecipe !== savedRecipe);
-  const activeProject = projects.find((p) => p.id === projectId);
+
   const activeJob =
     jobs.find((j) => j.id === activeJobId) ||
     (selectedJob?.id === activeJobId ? selectedJob : undefined);
@@ -343,6 +416,7 @@ export default function App() {
         return result;
       } catch (e) {
         setError(errorText(e));
+        if (e instanceof TypeError) setOffline(true);
         return null;
       } finally {
         busy.current = false;
@@ -494,8 +568,7 @@ export default function App() {
   useEffect(() => {
     if (!projectId) return;
     setJobSyncError("");
-    // The shared navigation count and native queue consume the same commit
-    // signals as animation results; neither polls an unchanged job list.
+    // Native and animation job lists observe commits without idle polling.
     return observeJobs(
       { projectId },
       async (signal) => {
@@ -519,7 +592,10 @@ export default function App() {
         setJobSyncError("");
         setOffline(false);
       },
-      (cause) => setJobSyncError(errorText(cause)),
+      (cause) => {
+        setJobSyncError(errorText(cause));
+        if (cause instanceof TypeError) setOffline(true);
+      },
     );
   }, [projectId, jobPage, activeJobId]);
 
@@ -701,6 +777,7 @@ export default function App() {
     if (p) {
       await refreshProjects(p.project.id);
       setProjectModal(false);
+      navigate("edit");
       setProjectName("");
       setNameError("");
     }
@@ -993,16 +1070,23 @@ export default function App() {
   );
   const currentName =
     family === "wgsl" ? draft?.name : motionSession.record?.name;
+  const hasDrafts = dirty || motionSession.dirty || sequenceDirty || soundDirty;
+  const sequenceDelivery =
+    step === "delivery" &&
+    !!projectId &&
+    (deliveryTarget === "sequence" || !currentName);
   function changeProject(id: string) {
     if (id === projectId || sharedBusy) return;
     guardProject(() => {
       setSoundDirty(false);
+      setSequenceDirty(false);
       setProjectId(id);
+      setFeedbackTarget(null);
     });
   }
   function guardProject(action: () => void) {
     // A project transition affects both retained engines, including the hidden draft.
-    if (dirty || motionSession.dirty || soundDirty) setDiscard(() => action);
+    if (hasDrafts) setDiscard(() => action);
     else action();
   }
   function selectWork(value: string) {
@@ -1025,149 +1109,99 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell">
+    <div
+      className="app-shell"
+      style={
+        {
+          "--monitor-surround": `var(--color-${surround})`,
+        } as React.CSSProperties
+      }
+    >
       <header className="topbar">
-        <div className="wordmark">
-          <Layers size={22} />
-          <span>ChromaScript</span>
-          <small>程序化影像工作台</small>
-        </div>
-        <nav aria-label="主要导航">
-          {[
-            ["workspace", "工作区"],
-            ["mcp", "MCP 接口"],
-          ].map(([id, label]) => (
-            <Button
-              key={id}
-              className={tab === id ? "nav-active" : "nav-button"}
-              aria-current={tab === id ? "page" : undefined}
-              onClick={() => {
-                setTab(id);
-              }}
-            >
-              {label}
-            </Button>
-          ))}
-        </nav>
-        <div className="engine-state">
-          <span className={"connection-dot " + (offline ? "offline" : "")} />
-          {offline
-            ? "服务未连接"
-            : family === "motion"
-              ? "Remotion / Three.js · HDR / SDR 本地渲染"
-              : caps
-                ? caps.gpu.backend_type + " · " + caps.gpu.device
-                : "连接本地服务…"}
-        </div>
-      </header>
-      <Notice text={error} error onClose={() => setError("")} />
-      <Notice text={jobSyncError} error />
-      {/* A failed open/create must remain visible even while its adapter is hidden. */}
-      <Notice text={family === "wgsl" ? motionSession.error : ""} error />
-      <div className="status-line" aria-live="polite">
-        {pending ? pending + "…" : status}
-      </div>
-      {offline && (
-        <div className="reconnect">
-          <span>本地服务暂不可用，编辑内容已保留。</span>
-          <Button
-            onClick={() =>
-              void run("重新连接", async () => {
-                await connect();
-                setOffline(false);
-                setConnectionEpoch((old) => old + 1);
-                motionEditor.current?.refresh();
-              })
-            }
+        <h1 className="wordmark">ChromaScript</h1>
+        <MonitorLadder value={surround} onChange={setSurround} />
+        <div className="project-switch">
+          <select
+            aria-label="当前项目"
+            id="project-select"
+            value={projectId}
+            disabled={sharedBusy}
+            onChange={(event) => changeProject(event.target.value)}
           >
-            <RefreshCw size={14} />
-            重新连接
+            <option value="">选择或新建项目</option>
+            {projects
+              .filter((p) => !p.archived)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+          </select>
+          <Button
+            aria-label="新建项目"
+            title="新建项目"
+            disabled={sharedBusy}
+            onClick={() => guardProject(() => setProjectModal(true))}
+          >
+            <FolderPlus size={15} />
           </Button>
         </div>
-      )}
-      <main className="workbench" hidden={tab !== "workspace"}>
-        <div className="workbench-context">
-          <div className="context-title">
-            <span className="tiny-label">
-              {activeProject?.name || "本地工作区"} /
-            </span>
-            <h1>{currentName || "创作工作区"}</h1>
-          </div>
-          <div className="context-actions">
-            <Button
-              disabled={!projectId || !!pending}
-              onClick={() => setStep("sound")}
-            >
-              项目音频
-            </Button>
-            <span className={"save-state " + (currentDirty ? "unsaved" : "")}>
-              {currentDirty
-                ? "未保存"
-                : currentName
-                  ? "已保存 · " + currentRevision?.slice(0, 8)
-                  : ""}
-            </span>
-            <span className="working-space">
-              {family === "wgsl"
-                ? "WGSL · ACEScg"
-                : motionSession.engine === "remotion-sdr-v1"
-                  ? "React · SDR"
-                  : "Three.js · 浮点"}
-            </span>
-          </div>
-        </div>
-        <WorkspaceLibrary
-          projects={projects}
-          projectId={projectId}
-          scenes={scenes}
-          motionRecord={motionSession.record}
-          motionTemplates={motionTemplates}
-          templates={templates}
-          busy={sharedBusy}
-          selected={
-            family === "wgsl"
-              ? sceneId
-                ? `wgsl:${sceneId}`
-                : ""
-              : motionSession.record
-                ? `motion:${motionSession.record.id}`
-                : ""
-          }
-          onRefresh={() => {
-            motionEditor.current?.refresh();
-            void run("刷新作品", async () => {
-              await refreshProjects();
-              if (projectId) {
-                const reply = await call<{ scenes: SceneRecord[] }>(
-                  "get_project",
-                  { project_id: projectId },
-                );
-                setScenes(reply.scenes);
-              }
-            });
-          }}
-          onProject={changeProject}
-          onNewProject={() => guardProject(() => setProjectModal(true))}
-          onSelect={selectWork}
-          onCreate={createWork}
-        />
         <WorkflowNav
-          step={step}
-          onChange={setStep}
-          descriptions={[
-            projectId ? "WGSL / Three.js / React" : "创建或选择项目",
-            currentDirty
-              ? "有未保存修改"
-              : family === "wgsl" && preview
-                ? "已有画面预览"
-                : "代码与画面同屏",
-            "试听方向与项目音轨",
-            family === "wgsl"
-              ? `${delivery.targets.length} 个交付目标`
-              : "按源类型选择输出",
-            `${jobTotal} 个任务`,
-          ]}
+          step={tab === "workspace" ? step : undefined}
+          onChange={navigate}
         />
+        <span className="shell-save state-chip" data-dirty={hasDrafts}>
+          {hasDrafts ? "未保存" : "无未保存修改"}
+        </span>
+        <AgentQueue
+          queue={feedback}
+          names={clipNames}
+          onSetup={() => setTab("mcp")}
+          onSelect={(item) => {
+            navigate("edit");
+            setFeedbackTarget({ project: projectId, item });
+          }}
+        />
+        <span className="engine-state" title={caps?.gpu.device}>
+          <i className={"connection-dot" + (offline ? " offline" : "")} />
+          {offline
+            ? "服务未连接"
+            : caps
+              ? caps.gpu.backend_type + " · 本地"
+              : "连接中"}
+        </span>
+        {offline && (
+          <>
+            <Button
+              onClick={() =>
+                void run("重新连接", async () => {
+                  await connect();
+                  setOffline(false);
+                  setConnectionEpoch((old) => old + 1);
+                  motionEditor.current?.refresh();
+                })
+              }
+            >
+              <RefreshCw size={14} />
+              重新连接
+            </Button>
+          </>
+        )}
+        <Button
+          className="mcp-tab"
+          aria-current={tab === "mcp" ? "page" : undefined}
+          onClick={() => setTab("mcp")}
+        >
+          MCP 接口
+        </Button>
+      </header>
+      <div id="workspace-toasts" />
+      <Toast text={error} error />
+      <Toast text={jobSyncError} error />
+      <Toast text={motionSession.error} error />
+      <Toast text={pending ? pending + "…" : status} pending={!!pending} />
+      <ShortcutHelp open={shortcuts} onClose={() => setShortcuts(false)} />
+      <main className="workbench" hidden={tab !== "workspace"}>
         <section
           className={"workflow-content step-" + step}
           aria-labelledby="workflow-title"
@@ -1180,6 +1214,85 @@ export default function App() {
                 {WORKFLOW.find((item) => item.id === step)?.label}
               </h2>
             </div>
+            <WorkspaceLibrary
+              catalog={catalog}
+              body={libraryBody}
+              mode={step === "scene" ? "library" : "picker"}
+              hidden={step !== "scene" && step !== "preview"}
+              projectId={projectId}
+              scenes={scenes}
+              motionRecord={motionSession.record}
+              motionTemplates={motionTemplates}
+              templates={templates}
+              busy={sharedBusy}
+              selected={
+                family === "wgsl"
+                  ? sceneId
+                    ? `wgsl:${sceneId}`
+                    : ""
+                  : motionSession.record
+                    ? `motion:${motionSession.record.id}`
+                    : ""
+              }
+              onRefresh={() => {
+                catalog.refresh();
+                motionEditor.current?.refresh();
+                void run("刷新作品", async () => {
+                  await refreshProjects();
+                  if (projectId) {
+                    const reply = await call<{ scenes: SceneRecord[] }>(
+                      "get_project",
+                      { project_id: projectId },
+                    );
+                    setScenes(reply.scenes);
+                  }
+                });
+              }}
+              onDuplicate={async (record, kind) => {
+                const copied = await run("复制为独立作品", async () => {
+                  await call("duplicate_work", {
+                    project_id: projectId,
+                    kind,
+                    work_id: record.id,
+                    name:
+                      Array.from(record.name).slice(0, 115).join("") +
+                      " · 副本",
+                  });
+                  if (kind === "scene") {
+                    const project = await call<{ scenes: SceneRecord[] }>(
+                      "get_project",
+                      { project_id: projectId },
+                    );
+                    setScenes(project.scenes);
+                  }
+                });
+                if (copied !== null) catalog.refresh();
+                return copied !== null;
+              }}
+              onSelect={selectWork}
+              onCreate={createWork}
+            />
+            {step === "jobs" && (
+              <div className="header-actions" ref={setJobActions}>
+                {family === "wgsl" && (
+                  <div>
+                    <Button
+                      disabled={jobPage === 0}
+                      onClick={() => setJobPage((p) => p - 1)}
+                    >
+                      上一页
+                    </Button>
+                    <span className="page-label">{jobPage + 1}</span>
+                    <Button
+                      disabled={(jobPage + 1) * 8 >= jobTotal}
+                      onClick={() => setJobPage((p) => p + 1)}
+                    >
+                      下一页
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
             {step === "preview" && currentName && (
               <Button
                 className={currentDirty ? "primary" : "outline"}
@@ -1199,1107 +1312,1170 @@ export default function App() {
               </Button>
             )}
           </div>
-          {step === "scene" && (
-            <div className="workflow-empty">
-              <Code2 size={28} aria-hidden="true" />
-              <h3>
-                {currentName ? `继续编辑：${currentName}` : "从代码开始创作"}
-              </h3>
-              <p>在上方选择作品，或新建作品。</p>
-              {currentName && (
-                <Button className="primary" onClick={() => setStep("preview")}>
-                  继续编辑与预览
-                </Button>
-              )}
-            </div>
-          )}
+          <div
+            className="library-body"
+            hidden={step !== "scene"}
+            ref={setLibraryBody}
+          />
           {projectId ? (
-            <SoundWorkspace
-              key={projectId}
-              projectId={projectId}
-              active={tab === "workspace" && step === "sound"}
-              work={soundWork}
-              onDirty={setSoundDirty}
-            />
-          ) : (
-            step === "sound" && <p>请先选择项目，再添加音频或开始试听。</p>
-          )}
-          {step === "sound" && (
-            <div className="step-actions">
-              <Button onClick={() => setStep("preview")}>返回编辑与预览</Button>
-              <Button onClick={() => setStep("delivery")}>
-                下一步：设置交付
-              </Button>
+            // Mounted while hidden so sequence drafts survive stage changes.
+            <div className="sequence-page" hidden={step !== "edit"}>
+              <SequenceEditor
+                catalog={catalog}
+                key={projectId}
+                projectId={projectId}
+                scenes={scenes}
+                active={tab === "workspace" && step === "edit"}
+                feedback={feedback?.items}
+                onFeedbackSent={() => setQueueRefresh((value) => value + 1)}
+                feedbackTarget={
+                  feedbackTarget?.project === projectId ? feedbackTarget : null
+                }
+                onClipNames={setClipNames}
+                onShortcuts={() => setShortcuts(true)}
+                onDirty={setSequenceDirty}
+                onOpenWork={(kind, id) =>
+                  selectWork(`${kind === "scene" ? "wgsl" : "motion"}:${id}`)
+                }
+                onCreateWork={() => createWork("wgsl")}
+                onDeliver={() => navigate("delivery")}
+              />
             </div>
+          ) : (
+            step === "edit" && <p>请先选择项目，再开始剪辑。</p>
           )}
-          <div hidden={family !== "wgsl"}>
-            {(step === "preview" || step === "delivery") && !draft && (
-              <div className="workflow-empty">
-                <FileImage size={28} />
-                <h3>{sceneId ? "正在载入场景…" : "先选择一个场景"}</h3>
-                <p>创建项目后新建空白场景，或打开已有场景。</p>
-                <Button className="primary" onClick={() => setStep("scene")}>
-                  前往选择场景
-                  <ChevronRight size={15} />
-                </Button>
-              </div>
+          {step === "delivery" && projectId && (
+            <nav className="delivery-targets" aria-label="交付范围">
+              <Button
+                aria-pressed={sequenceDelivery}
+                onClick={() => setDeliveryTarget("sequence")}
+              >
+                整片序列
+              </Button>
+              <Button
+                disabled={!currentName}
+                aria-pressed={!sequenceDelivery}
+                onClick={() => setDeliveryTarget("work")}
+              >
+                单个作品 · {currentName || "未选择"}
+              </Button>
+            </nav>
+          )}
+          <div className="stage-content">
+            {projectId && step === "delivery" && (
+              <SequenceDelivery
+                // Siblings (SoundWorkspace) already key by projectId; duplicate
+                // sibling keys would stop React from unmounting this panel.
+                key={`sequence-delivery:${projectId}`}
+                projectId={projectId}
+                options={caps?.delivery_export}
+                defaultDirectory={projectDirectory}
+                visible={sequenceDelivery}
+                active={tab === "workspace" && sequenceDelivery}
+                sequenceDirty={sequenceDirty}
+                onEdit={() => setStep("edit")}
+                onSubmitted={(jobId) => {
+                  setActiveJobId(jobId);
+                  setStep("jobs");
+                }}
+              />
             )}
-            {step === "preview" && draft && (
-              <>
-                <div className="editor-layout">
-                  <section
-                    className="code-section motion-source-panel"
-                    aria-label="WGSL 代码编辑器"
-                  >
-                    <div className="section-heading">
-                      <span>
-                        <Code2 size={15} />
-                        场景代码 <small>WGSL</small>
-                      </span>
-                      <div>
-                        <Button
-                          disabled={!draft || !!pending}
-                          onClick={() =>
-                            void run("验证代码", () =>
-                              call("validate_scene", { scene_id: sceneId }),
-                            )
-                          }
-                        >
-                          <Check size={14} />
-                          验证已保存版本
-                        </Button>
-                        <Button
-                          disabled={!sceneId || !!pending}
-                          onClick={() =>
-                            guard(() => {
-                              void run("重新载入", async () => {
-                                const v = await call<SceneReply>("get_scene", {
-                                  scene_id: sceneId,
-                                });
-                                setSaved(v);
-                                setDraft(structuredClone(v.scene));
-                                setColorDrafts({});
-                                return v;
-                              });
-                            })
-                          }
-                        >
-                          <RefreshCw size={14} />
-                          重新载入
-                        </Button>
-                      </div>
-                    </div>
-                    {stale && (
-                      <Notice
-                        error
-                        text="场景已有其他客户端更新。请复制当前代码或重新载入后再保存。"
-                      />
-                    )}
-                    <CodeEditor
-                      language="wgsl"
-                      value={draft.code}
-                      editable={!pending}
-                      onChange={changeCode}
-                      onComposing={setComposing}
-                    />
-                    <div className="code-footer">
-                      <span id="code-help">
-                        shade(ctx) → 线性 ACEScg RGBA · 非预乘 Alpha
-                      </span>
-                      <Button
-                        disabled={!draft}
-                        onClick={() => void copy(draft?.code || "")}
-                        aria-label="复制场景代码"
-                      >
-                        <Copy size={13} />
-                      </Button>
-                    </div>
-                  </section>
-
-                  <div className="canvas-column">
-                    <PreviewPanel
-                      label="场景预览"
-                      toolbar={
-                        <div className="preview-commandbar">
-                          <div
-                            className="segmented"
-                            role="group"
-                            aria-label="预览方式"
-                          >
-                            <Button
-                              className={liveEnabled ? "selected" : ""}
-                              aria-pressed={liveEnabled}
-                              onClick={() => {
-                                setLiveEnabled(true);
-                                setShowMotion(false);
-                              }}
-                            >
-                              <Activity size={14} />
-                              实时预览
-                            </Button>
-                            <Button
-                              className={
-                                !liveEnabled && !showMotion ? "selected" : ""
-                              }
-                              aria-pressed={!liveEnabled && !showMotion}
-                              onClick={() => {
-                                setLiveEnabled(false);
-                                setShowMotion(false);
-                              }}
-                            >
-                              <FileImage size={14} />
-                              关键帧
-                            </Button>
-                            <Button
-                              disabled={!motion}
-                              className={showMotion ? "selected" : ""}
-                              aria-pressed={showMotion}
-                              title={
-                                motion
-                                  ? "播放已验证的 sRGB 视频"
-                                  : "请生成 sRGB 运动预览；其他 Gamma 或未验证视频不可用于网页预览"
-                              }
-                              onClick={() => {
-                                setLiveEnabled(false);
-                                setShowMotion(true);
-                              }}
-                            >
-                              <Film size={14} />
-                              运动预览
-                            </Button>
-                          </div>
-                          {/* Stored renders use the saved revision and fill the two views beside live preview. */}
-                          <div
-                            className="preview-actions"
-                            role="group"
-                            aria-label="渲染已保存版本"
-                          >
-                            <span className="tiny-label" aria-hidden="true">
-                              渲染已保存版本
-                            </span>
-                            <Button
-                              className="primary"
-                              disabled={!!pending || dirty || !!settingsError}
-                              onClick={() => void render("frame")}
-                            >
-                              <Play size={14} />
-                              渲染当前帧
-                            </Button>
-                            <Button
-                              disabled={!!pending || dirty || !!settingsError}
-                              onClick={() => void render("keyframes")}
-                            >
-                              预览三帧
-                            </Button>
-                            <Button
-                              disabled={!!pending || dirty || !!settingsError}
-                              onClick={() => void render("preview")}
-                            >
-                              前 2 秒动画
-                            </Button>
-                          </div>
-                        </div>
-                      }
+            {projectId &&
+              step === "delivery" &&
+              !sequenceDelivery &&
+              currentName && (
+                // Keep the selected work’s identity visible above its settings.
+                <div className="work-delivery-heading">
+                  <h3>单个作品交付 · {currentName}</h3>
+                  <p>
+                    只渲染当前作品的完整时长，不包含剪辑页的序列与片段裁剪。
+                  </p>
+                </div>
+              )}
+            {projectId ? (
+              <SoundWorkspace
+                key={projectId}
+                projectId={projectId}
+                active={tab === "workspace" && step === "sound"}
+                work={soundWork}
+                onDirty={setSoundDirty}
+              />
+            ) : (
+              step === "sound" && <p>请先选择项目，再添加音频或开始试听。</p>
+            )}
+            <div
+              className="wgsl-workbench"
+              hidden={
+                family !== "wgsl" ||
+                sequenceDelivery ||
+                !["preview", "delivery", "jobs"].includes(step)
+              }
+            >
+              {(step === "preview" || step === "delivery") && !draft && (
+                <div className="workflow-empty">
+                  <FileImage size={28} />
+                  <h3>{sceneId ? "正在载入场景…" : "先选择一个场景"}</h3>
+                  <p>创建项目后新建空白场景，或打开已有场景。</p>
+                  <Button className="primary" onClick={() => setStep("scene")}>
+                    前往选择场景
+                    <ChevronRight size={15} />
+                  </Button>
+                </div>
+              )}
+              {step === "preview" && draft && (
+                <>
+                  <div className="editor-layout">
+                    <section
+                      className="code-section motion-source-panel"
+                      aria-label="WGSL 代码编辑器"
                     >
-                      <div className="preview-toolbar">
-                        <p
-                          className={
-                            "preview-guidance " + (dirty ? "warning-text" : "")
-                          }
-                        >
-                          {dirty
-                            ? "草稿预览 · 保存后可渲染"
-                            : "最高 720p · 单次采样"}
-                        </p>
+                      <div className="section-heading">
                         <span>
-                          sRGB 显示预览{" "}
-                          <span className="dim">
-                            {liveEnabled
-                              ? " / 草稿 · 低精度"
-                              : dirty
-                                ? " / 修改尚未渲染"
-                                : activeJob &&
-                                    saved &&
-                                    activeJob.revision_id !== saved.revision_id
-                                  ? " / 上一版本"
-                                  : " / 原始值见下方"}
-                          </span>
+                          <Code2 size={15} />
+                          场景代码 <small>WGSL</small>
                         </span>
-                      </div>
-                      <div
-                        className="preview-stage"
-                        aria-busy={
-                          liveEnabled
-                            ? live.loading
-                            : activeJob?.status === "running"
-                        }
-                      >
-                        {liveEnabled && live.reply ? (
-                          <img
-                            className="live-preview-image"
-                            src={`data:image/png;base64,${live.reply.images[0].data}`}
-                            alt={draft.name + "的低精度实时 sRGB 预览"}
-                          />
-                        ) : liveEnabled ? (
-                          <div className="preview-empty">
-                            <div className="preview-mark">
-                              <Activity size={36} />
-                            </div>
-                            <strong>
-                              {live.error
-                                ? "实时预览未完成"
-                                : "正在准备实时预览"}
-                            </strong>
-                          </div>
-                        ) : showMotion && motion ? (
-                          <video
-                            src={artifactUrl(motion.id)}
-                            controls
-                            preload="metadata"
-                            aria-label="SDR 运动预览"
-                          />
-                        ) : preview ? (
-                          <button
-                            type="button"
-                            className="sample-surface"
-                            onClick={(e) => void sample(e)}
-                            aria-label="在预览中取样，按回车可取中心像素"
+                        <div>
+                          <Button
+                            disabled={!draft || !!pending}
+                            onClick={() =>
+                              void run("验证代码", () =>
+                                call("validate_scene", { scene_id: sceneId }),
+                              )
+                            }
                           >
-                            <img
-                              src={artifactUrl(preview.id)}
-                              alt={draft?.name + "的 sRGB 显示预览"}
-                            />
-                          </button>
-                        ) : (
-                          <div className="preview-empty">
-                            <div className="preview-mark">
-                              <Braces size={36} />
-                            </div>
-                            <strong>
-                              {draft ? "场景代码已就绪" : "画面从一段代码开始"}
-                            </strong>
-                            <p>
-                              {draft
-                                ? "渲染关键帧，查看经过 ACES 显示变换的结果。"
-                                : "创建项目，从空白场景或可选示例开始编辑。"}
-                            </p>
-                          </div>
-                        )}
-                        {!liveEnabled &&
-                          activeJob &&
-                          ["queued", "running"].includes(activeJob.status) && (
-                            <div className="preview-progress">
-                              <span>
-                                {STATUS[activeJob.status]} · {activeJob.stage}
-                              </span>
-                              <progress
-                                max={1}
-                                value={activeJob.progress}
-                                aria-label="当前预览任务进度"
-                              />
-                            </div>
-                          )}
-                      </div>
-                      {liveEnabled && (
-                        <div className="live-preview-status">
-                          <span role="status">
-                            {live.error
-                              ? live.reply
-                                ? "更新失败 · 保留上一画面"
-                                : "实时预览失败"
-                              : !validLiveFrame || settingsError
-                                ? "请填写有效的画面规格与当前帧"
-                                : composing
-                                  ? "输入完成后更新画面"
-                                  : offline
-                                    ? "服务未连接 · 保留草稿"
-                                    : livePlaying
-                                      ? "实时播放中 · 低精度"
-                                      : live.loading
-                                        ? live.reply
-                                          ? "更新中 · 保留上一画面"
-                                          : "正在生成实时预览…"
-                                        : live.stale
-                                          ? "上一画面"
-                                          : "实时预览已更新"}
-                          </span>
-                          <span className="mono">
-                            {live.reply
-                              ? `${live.reply.images[0].width} × ${live.reply.images[0].height} · 1 样本 · 帧 ${live.reply.frame}`
-                              : "最高 1280 × 720（竖屏旋转）· 1 样本"}
-                          </span>
+                            <Check size={14} />
+                            验证已保存版本
+                          </Button>
+                          <Button
+                            disabled={!sceneId || !!pending}
+                            onClick={() =>
+                              guard(() => {
+                                void run("重新载入", async () => {
+                                  const v = await call<SceneReply>(
+                                    "get_scene",
+                                    {
+                                      scene_id: sceneId,
+                                    },
+                                  );
+                                  setSaved(v);
+                                  setDraft(structuredClone(v.scene));
+                                  setColorDrafts({});
+                                  return v;
+                                });
+                              })
+                            }
+                          >
+                            <RefreshCw size={14} />
+                            重新载入
+                          </Button>
                         </div>
-                      )}
-                      {liveEnabled && live.error && (
-                        <>
-                          <Notice error text={live.error} />
-                          <Button onClick={live.retry}>重试实时预览</Button>
-                        </>
-                      )}
-                      {liveEnabled && (
-                        <PreviewAudio
-                          key={`${projectId}:${sceneId}`}
-                          ref={previewAudio}
-                          projectId={projectId}
-                          active={live.active}
-                          playing={livePlaying && !live.error}
-                          seconds={Number(frame) / frameRate}
-                          duration={Number(frames) / frameRate}
-                          frameDuration={1 / frameRate}
-                          clockKey={sceneId}
+                      </div>
+                      {stale && (
+                        <Notice
+                          error
+                          text="场景已有其他客户端更新。请复制当前代码或重新载入后再保存。"
                         />
                       )}
-                      <div className="frame-strip">
-                        {liveEnabled ? (
-                          <PreviewTimeline
-                            frame={Number(frame)}
-                            maxFrame={Number(frames) - 1}
-                            playing={livePlaying}
-                            disabled={
-                              !live.active || !!live.error || !!settingsError
-                            }
-                            onPlay={() => {
-                              if (!livePlaying) previewAudio.current?.unlock();
-                              setLivePlaying((value) => !value);
-                            }}
-                            onSeek={(value) => {
-                              setLivePlaying(false);
-                              setFrame(String(value));
-                            }}
-                          />
-                        ) : (
-                          <div className="frame-buttons">
-                            {previewImages.map((a, i) => (
+                      <CodeEditor
+                        language="wgsl"
+                        value={draft.code}
+                        editable={!pending}
+                        onChange={changeCode}
+                        onComposing={setComposing}
+                      />
+                      <div className="code-footer">
+                        <span id="code-help">
+                          shade(ctx) → 线性 ACEScg RGBA · 非预乘 Alpha
+                        </span>
+                        <Button
+                          disabled={!draft}
+                          onClick={() => void copy(draft?.code || "")}
+                          aria-label="复制场景代码"
+                        >
+                          <Copy size={13} />
+                        </Button>
+                      </div>
+                    </section>
+
+                    <div className="canvas-column">
+                      <PreviewPanel
+                        label="场景预览"
+                        toolbar={
+                          <div className="preview-commandbar">
+                            <div
+                              className="segmented"
+                              role="group"
+                              aria-label="预览方式"
+                            >
                               <Button
-                                key={a.id}
-                                className={i === previewIndex ? "selected" : ""}
+                                className={liveEnabled ? "selected" : ""}
+                                aria-pressed={liveEnabled}
                                 onClick={() => {
-                                  setPreviewIndex(i);
-                                  setFrame(String(a.metadata.frame));
+                                  setLiveEnabled(true);
                                   setShowMotion(false);
                                 }}
                               >
-                                帧 {String(a.metadata.frame)}
+                                <Activity size={14} />
+                                实时预览
                               </Button>
-                            ))}
-                          </div>
-                        )}
-                        <label htmlFor="frame-index">当前帧</label>
-                        <input
-                          id="frame-index"
-                          type="number"
-                          min={0}
-                          max={10_000_000}
-                          value={frame}
-                          aria-invalid={!validLiveFrame}
-                          aria-describedby={
-                            !validLiveFrame ? "live-frame-error" : undefined
-                          }
-                          onChange={(e) => {
-                            setLivePlaying(false);
-                            setFrame(e.target.value);
-                          }}
-                        />
-                        <Button
-                          disabled={!draft || !!pending || dirty}
-                          onClick={() => void render("frame")}
-                          aria-label="渲染所选帧"
-                        >
-                          <RefreshCw size={14} />
-                        </Button>
-                      </div>
-                      {!validLiveFrame && (
-                        <Notice error text="当前帧需为 0–10000000 的整数。" />
-                      )}
-                      {!validLiveFrame && (
-                        <span id="live-frame-error" className="sr-only">
-                          当前帧需为 0–10000000 的整数。
-                        </span>
-                      )}
-                      <Notice error text={inspectionError} />
-                      <div className="pixel-readout">
-                        <div>
-                          <span className="tiny-label">原始 ACEScg 数值</span>
-                          <strong>
-                            {liveEnabled
-                              ? "渲染当前帧后可取样"
-                              : pixel
-                                ? "像素 " + pixel.x + ", " + pixel.y
-                                : "点击预览取样"}
-                          </strong>
-                        </div>
-                        <div className="channels">
-                          {["R", "G", "B", "A"].map((c, i) => (
-                            <span key={c}>
-                              <b>{c}</b>
-                              {!liveEnabled && pixel
-                                ? pixel.values[i]?.toFixed(6)
-                                : "—"}
-                            </span>
-                          ))}
-                        </div>
-                        <div className="range-summary">
-                          <span>最小 / 最大</span>
-                          <strong>
-                            {!liveEnabled && stats
-                              ? fmt(Math.min(...stats.minimum.slice(0, 3))) +
-                                " / " +
-                                fmt(Math.max(...stats.maximum.slice(0, 3)))
-                              : "— / —"}
-                          </strong>
-                        </div>
-                      </div>
-                    </PreviewPanel>
-                    <aside className="parameter-panel">
-                      {/* Parameters are tuned against the picture, so they lead the inspector. */}
-                      <section
-                        className="scene-parameters"
-                        aria-label="场景参数"
-                      >
-                        <div className="section-heading">
-                          <h3>
-                            <Settings2 size={16} />
-                            场景参数
-                          </h3>
-                        </div>
-                        <div className="parameter-fields">
-                          {/* Visual colors keep display appearance separate from scene float RGB. */}
-                          {draft?.parameters.map((p) =>
-                            p.kind === "color" ? (
-                              <ColorField
-                                key={sceneId + "-" + p.name}
-                                id={"param-" + p.name}
-                                label={p.label || p.name}
-                                value={parameterValue(p) as number[]}
-                                colorSpace={p.color_space}
-                                disabled={!!pending}
-                                rawDraft={colorDrafts[p.name] ?? null}
-                                onRawDraftChange={(input) =>
-                                  setColorDrafts((old) => ({
-                                    ...old,
-                                    [p.name]: input,
-                                  }))
+                              <Button
+                                className={
+                                  !liveEnabled && !showMotion ? "selected" : ""
                                 }
-                                onChange={(rgb) => changeParameter(p.name, rgb)}
-                              />
-                            ) : (
-                              <Field
-                                key={p.name}
-                                label={p.label || p.name}
-                                id={"param-" + p.name}
-                                hint={
-                                  p.minimum !== null || p.maximum !== null
-                                    ? [
-                                        p.minimum ?? "−∞",
-                                        p.maximum ?? "∞",
-                                      ].join(" … ")
-                                    : undefined
-                                }
+                                aria-pressed={!liveEnabled && !showMotion}
+                                onClick={() => {
+                                  setLiveEnabled(false);
+                                  setShowMotion(false);
+                                }}
                               >
-                                {p.kind === "boolean" ? (
-                                  <input
-                                    id={"param-" + p.name}
-                                    type="checkbox"
-                                    checked={Boolean(parameterValue(p))}
-                                    disabled={!!pending}
-                                    onChange={(e) =>
-                                      changeParameter(p.name, e.target.checked)
-                                    }
-                                  />
-                                ) : (
-                                  <input
-                                    id={"param-" + p.name}
-                                    type="number"
-                                    step="0.1"
-                                    min={p.minimum ?? undefined}
-                                    max={p.maximum ?? undefined}
-                                    value={String(parameterValue(p))}
-                                    disabled={!!pending}
-                                    onChange={(e) =>
-                                      changeParameter(
-                                        p.name,
-                                        e.target.value === ""
-                                          ? ""
-                                          : Number(e.target.value),
-                                      )
-                                    }
-                                  />
-                                )}
-                              </Field>
-                            ),
-                          )}
-                          {!draft && (
-                            <p className="empty-small">
-                              选择场景后显示可调参数。
-                            </p>
-                          )}
-                        </div>
-                      </section>
-                      {/* Keep logical canvas/time settings next to live feedback, separate from its proxy budget. */}
-                      <section className="frame-settings" aria-label="画面规格">
-                        <div className="section-heading">
-                          <h3>画面规格</h3>
-                          <small>预览与交付共用</small>
-                        </div>
-                        <Field label="画面尺寸" id="resolution">
-                          <select
-                            id="resolution"
-                            value={
-                              Object.entries(caps?.resolutions || {}).find(
-                                ([, v]) =>
-                                  String(v[0]) === width &&
-                                  String(v[1]) === height,
-                              )?.[0] || "custom"
+                                <FileImage size={14} />
+                                关键帧
+                              </Button>
+                              <Button
+                                disabled={!motion}
+                                className={showMotion ? "selected" : ""}
+                                aria-pressed={showMotion}
+                                title={
+                                  motion
+                                    ? "播放已验证的 sRGB 视频"
+                                    : "请生成 sRGB 运动预览；其他 Gamma 或未验证视频不可用于网页预览"
+                                }
+                                onClick={() => {
+                                  setLiveEnabled(false);
+                                  setShowMotion(true);
+                                }}
+                              >
+                                <Film size={14} />
+                                运动预览
+                              </Button>
+                            </div>
+                            {/* Stored renders use the saved revision and fill the two views beside live preview. */}
+                            <div
+                              className="preview-actions"
+                              role="group"
+                              aria-label="渲染已保存版本"
+                            >
+                              <span className="tiny-label" aria-hidden="true">
+                                渲染已保存版本
+                              </span>
+                              <Button
+                                className="primary"
+                                disabled={!!pending || dirty || !!settingsError}
+                                onClick={() => void render("frame")}
+                              >
+                                <Play size={14} />
+                                渲染当前帧
+                              </Button>
+                              <Button
+                                disabled={!!pending || dirty || !!settingsError}
+                                onClick={() => void render("keyframes")}
+                              >
+                                预览三帧
+                              </Button>
+                              <Button
+                                disabled={!!pending || dirty || !!settingsError}
+                                onClick={() => void render("preview")}
+                              >
+                                前 2 秒动画
+                              </Button>
+                            </div>
+                          </div>
+                        }
+                      >
+                        <div className="preview-toolbar">
+                          <p
+                            className={
+                              "preview-guidance " +
+                              (dirty ? "warning-text" : "")
                             }
-                            onChange={(e) => {
-                              const v = caps?.resolutions[e.target.value];
-                              if (v) {
-                                setWidth(String(v[0]));
-                                setHeight(String(v[1]));
-                              }
-                            }}
                           >
-                            <option value="custom">自定义</option>
-                            {Object.entries(caps?.resolutions || {}).map(
-                              ([label, v]) => (
-                                <option key={label} value={label}>
-                                  {label} · {v[0]} × {v[1]}
-                                </option>
-                              ),
-                            )}
-                          </select>
-                        </Field>
-                        <div className="two-fields">
-                          <Field label="宽度" id="out-width">
-                            <input
-                              id="out-width"
-                              type="number"
-                              min={16}
-                              max={8192}
-                              value={width}
-                              onChange={(e) => setWidth(e.target.value)}
-                            />
-                          </Field>
-                          <Field label="高度" id="out-height">
-                            <input
-                              id="out-height"
-                              type="number"
-                              min={16}
-                              max={8192}
-                              value={height}
-                              onChange={(e) => setHeight(e.target.value)}
-                            />
-                          </Field>
-                        </div>
-                        <div className="two-fields">
-                          <Field label="帧率" id="out-fps">
-                            <select
-                              id="out-fps"
-                              value={fps}
-                              onChange={(e) => setFps(e.target.value)}
-                            >
-                              {validFrameRates.map((f) => (
-                                <option
-                                  key={f.numerator + "/" + f.denominator}
-                                  value={f.numerator + "/" + f.denominator}
-                                >
-                                  {fmt(f.numerator / f.denominator)} fps
-                                </option>
-                              ))}
-                            </select>
-                          </Field>
-                          <Field label="总帧数" id="out-frames">
-                            <input
-                              id="out-frames"
-                              type="number"
-                              min={1}
-                              max={216000}
-                              value={frames}
-                              onChange={(e) => setFrames(e.target.value)}
-                            />
-                          </Field>
-                        </div>
-                        <div className="two-fields">
-                          <Field
-                            label="空间采样"
-                            id="out-samples"
-                            hint="正式渲染使用；实时预览固定 1 样本。"
-                          >
-                            <select
-                              id="out-samples"
-                              value={samples}
-                              onChange={(e) => setSamples(e.target.value)}
-                            >
-                              {[1, 4, 16].map((n) => (
-                                <option key={n} value={n}>
-                                  {n} 样本 / 像素
-                                </option>
-                              ))}
-                            </select>
-                          </Field>
-                          <Field label="起始时间码" id="out-timecode">
-                            <input
-                              id="out-timecode"
-                              value={timecode}
-                              onChange={(e) => setTimecode(e.target.value)}
-                            />
-                          </Field>
-                        </div>
-                        <div className="output-duration">
-                          <span>{fmt(Number(frames) / frameRate)} 秒</span>
+                            {dirty
+                              ? "草稿预览 · 保存后可渲染"
+                              : "最高 720p · 单次采样"}
+                          </p>
                           <span>
-                            {width} × {height} · {fmt(frameRate)} fps
+                            sRGB 显示预览{" "}
+                            <span className="dim">
+                              {liveEnabled
+                                ? " / 草稿 · 低精度"
+                                : dirty
+                                  ? " / 修改尚未渲染"
+                                  : activeJob &&
+                                      saved &&
+                                      activeJob.revision_id !==
+                                        saved.revision_id
+                                    ? " / 上一版本"
+                                    : " / 原始值见下方"}
+                            </span>
                           </span>
                         </div>
-
-                        {settingsError && <Notice error text={settingsError} />}
-                      </section>
-                      {/* The same fixed color contract is visible beside code and delivery. */}
-                      <ColorWorkflow />
-                    </aside>
-                  </div>
-                </div>
-                <div className="step-actions">
-                  <Button onClick={() => setStep("scene")}>返回选择场景</Button>
-                  <Button className="outline" onClick={() => setStep("sound")}>
-                    下一步：声音
-                    <ChevronRight size={15} />
-                  </Button>
-                </div>
-              </>
-            )}
-            {step === "delivery" && draft && (
-              <>
-                <div className="delivery-layout">
-                  <section
-                    className="render-settings"
-                    aria-label="交付画面规格"
-                  >
-                    <div className="section-heading">
-                      <h3>画面规格</h3>
-                      <small>所有目标共用</small>
-                    </div>
-                    {/* The preview owns editing; delivery reads the same controlled settings. */}
-                    <dl className="specification-summary">
-                      <div>
-                        <dt>画面尺寸</dt>
-                        <dd>
-                          {width} × {height}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>帧率</dt>
-                        <dd>{fmt(frameRate)} fps</dd>
-                      </div>
-                      <div>
-                        <dt>总帧数</dt>
-                        <dd>{frames} 帧</dd>
-                      </div>
-                      <div>
-                        <dt>时长</dt>
-                        <dd>{fmt(Number(frames) / frameRate)} 秒</dd>
-                      </div>
-                      <div>
-                        <dt>空间采样</dt>
-                        <dd>{samples} 样本 / 像素</dd>
-                      </div>
-                      <div>
-                        <dt>起始时间码</dt>
-                        <dd>{timecode}</dd>
-                      </div>
-                    </dl>
-                    <Button
-                      className="outline"
-                      onClick={() => setStep("preview")}
-                    >
-                      在预览中修改规格
-                      <ChevronRight size={14} />
-                    </Button>
-                    {settingsError && <Notice error text={settingsError} />}
-                    <ColorWorkflow />
-                  </section>
-                  <div className="delivery-panel">
-                    <DeliveryDestination
-                      onPickingChange={setDirectoryPicking}
-                      options={caps?.delivery_export}
-                      defaultDirectory={projectDirectory}
-                      value={destination}
-                      error={deliveryDirectoryError}
-                      disabled={!!pending}
-                      onChange={(value) => {
-                        // Clear the matching banner when correcting a rejected path.
-                        if (deliveryDirectoryError) setError("");
-                        setDeliveryDirectory(value);
-                        setDeliveryDirectoryError("");
-                      }}
-                    />
-                    <DeliveryEditor delivery={delivery} disabled={!!pending} />
-                  </div>
-                </div>
-                <div className="delivery-review">
-                  <div className="review-summary">
-                    <strong>本次交付</strong>
-                    <span>
-                      {width} × {height} · {fmt(frameRate)} fps ·{" "}
-                      {fmt(Number(frames) / frameRate)} 秒 ·{" "}
-                      {delivery.targets.length} 个目标
-                    </span>
-                    <small>
-                      {delivery.targets
-                        .map(
-                          (target) =>
-                            `${target.configuration.container.toUpperCase()} / ${target.configuration.codec.toUpperCase()}`,
-                        )
-                        .join("、")}
-                    </small>
-                  </div>
-                  <div className="review-actions">
-                    <Button
-                      className="outline"
-                      disabled={!!pending || !delivery.ready || !!settingsError}
-                      onClick={() =>
-                        void run("估算资源", async () => {
-                          const v = await call<Record<string, number>>(
-                            "estimate_delivery",
-                            {
-                              settings: settings(),
-                              configurations: delivery.configurations,
-                            },
-                          );
-                          setEstimate({ values: v, recipe: deliveryRecipe });
-                          return v;
-                        })
-                      }
-                    >
-                      估算资源
-                    </Button>
-                    <Button
-                      className="primary"
-                      disabled={
-                        dirty ||
-                        directoryPicking ||
-                        !!pending ||
-                        !delivery.ready ||
-                        !!settingsError ||
-                        !caps?.delivery_export
-                      }
-                      onClick={() => void render("delivery")}
-                    >
-                      <Play size={15} />
-                      提交交付 · {delivery.targets.length}
-                    </Button>
-                  </div>
-                  {estimate?.recipe === deliveryRecipe && (
-                    <p className="estimate">
-                      未压缩缓存上限{" "}
-                      <strong>
-                        {bytes(estimate.values.cache_upper_bound_bytes)}
-                      </strong>
-                    </p>
-                  )}
-                  {(dirty || !delivery.ready) && (
-                    <div className="delivery-blocker">
-                      <span>
-                        {dirty
-                          ? "当前场景有未保存修改，请返回编辑并保存。"
-                          : "请完成有效且不重复的交付格式设置，再提交任务。"}
-                      </span>
-                      {dirty && (
-                        <Button onClick={() => setStep("preview")}>
-                          返回保存场景
-                          <ChevronRight size={14} />
-                        </Button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="step-actions">
-                  <Button onClick={() => setStep("preview")}>
-                    返回编辑与预览
-                  </Button>
-                  <Button onClick={() => setStep("jobs")}>
-                    查看已有任务
-                    <ChevronRight size={15} />
-                  </Button>
-                </div>
-              </>
-            )}
-            {step === "jobs" && (
-              <>
-                <div className="jobs-layout">
-                  <section className="job-panel">
-                    <div className="section-heading">
-                      <span>
-                        <Activity size={16} />
-                        任务队列 <small>{jobTotal} 个任务 · 每页 8 个</small>
-                      </span>
-                      <div>
-                        <Button
-                          disabled={jobPage === 0}
-                          onClick={() => setJobPage((p) => p - 1)}
+                        <div
+                          className="preview-stage"
+                          aria-busy={
+                            liveEnabled
+                              ? live.loading
+                              : activeJob?.status === "running"
+                          }
                         >
-                          上一页
-                        </Button>
-                        <span className="page-label">{jobPage + 1}</span>
-                        <Button
-                          disabled={(jobPage + 1) * 8 >= jobTotal}
-                          onClick={() => setJobPage((p) => p + 1)}
-                        >
-                          下一页
-                        </Button>
-                      </div>
-                    </div>
-                    {!jobs.length ? (
-                      <p className="empty-small">
-                        提交预览或交付后，可在这里查看进度、成果和恢复任务。
-                      </p>
-                    ) : (
-                      <div className="jobs">
-                        {jobs.map((j) => (
-                          <div
-                            className={
-                              "job-row " +
-                              (j.id === activeJobId ? "active" : "")
-                            }
-                            key={j.id}
-                          >
-                            <Button
-                              className="job-identity"
-                              aria-pressed={j.id === activeJobId}
-                              onClick={() => {
-                                sampleRequest.current++;
-                                setArtifacts([]);
-                                setExportedPath("");
-                                setActiveJobId(j.id);
-                                setSelectedJob(j);
-                              }}
+                          {liveEnabled && live.reply ? (
+                            <img
+                              className="live-preview-image"
+                              src={`data:image/png;base64,${live.reply.images[0].data}`}
+                              alt={draft.name + "的低精度实时 sRGB 预览"}
+                            />
+                          ) : liveEnabled ? (
+                            <div className="preview-empty">
+                              <div className="preview-mark">
+                                <Activity size={36} />
+                              </div>
+                              <strong>
+                                {live.error
+                                  ? "实时预览未完成"
+                                  : "正在准备实时预览"}
+                              </strong>
+                            </div>
+                          ) : showMotion && motion ? (
+                            <video
+                              src={artifactUrl(motion.id)}
+                              controls
+                              preload="metadata"
+                              aria-label="SDR 运动预览"
+                            />
+                          ) : preview ? (
+                            <button
+                              type="button"
+                              className="sample-surface"
+                              onClick={(e) => void sample(e)}
+                              aria-label="在预览中取样，按回车可取中心像素"
                             >
-                              <Film size={16} />
-                              <span>
-                                {jobLabel(j)} · {j.id.slice(0, 8)}
-                                <small>
-                                  {j.settings.width} × {j.settings.height} ·{" "}
-                                  {j.frame_indices
-                                    ? `${j.frame_indices.length} 个关键帧`
-                                    : `${j.settings.frames} 帧`}
-                                </small>
-                              </span>
-                            </Button>
-                            <div className="job-progress">
-                              <span>
-                                {/* The stage adds detail only while work is active. */}
-                                {STATUS[j.status]}
-                                {["queued", "running"].includes(j.status) &&
-                                  " · " + j.stage}
-                              </span>
-                              <progress
-                                max={1}
-                                value={j.progress}
-                                aria-label={
-                                  "任务 " + j.id.slice(0, 8) + " 进度"
-                                }
+                              <img
+                                src={artifactUrl(preview.id)}
+                                alt={draft?.name + "的 sRGB 显示预览"}
                               />
+                            </button>
+                          ) : (
+                            <div className="preview-empty">
+                              <div className="preview-mark">
+                                <Braces size={36} />
+                              </div>
+                              <strong>
+                                {draft
+                                  ? "场景代码已就绪"
+                                  : "画面从一段代码开始"}
+                              </strong>
+                              <p>
+                                {draft
+                                  ? "渲染关键帧，查看经过 ACES 显示变换的结果。"
+                                  : "创建项目，从空白场景或可选示例开始编辑。"}
+                              </p>
                             </div>
-                            <JobElapsed job={j} />
-                            <div className="job-controls">
-                              {["queued", "running"].includes(j.status) ? (
+                          )}
+                          {!liveEnabled &&
+                            activeJob &&
+                            ["queued", "running"].includes(
+                              activeJob.status,
+                            ) && (
+                              <div className="preview-progress">
+                                <span>
+                                  {STATUS[activeJob.status]} · {activeJob.stage}
+                                </span>
+                                <progress
+                                  max={1}
+                                  value={activeJob.progress}
+                                  aria-label="当前预览任务进度"
+                                />
+                              </div>
+                            )}
+                        </div>
+                        {liveEnabled && (
+                          <div className="live-preview-status">
+                            <span role="status">
+                              {live.error
+                                ? live.reply
+                                  ? "更新失败 · 保留上一画面"
+                                  : "实时预览失败"
+                                : !validLiveFrame || settingsError
+                                  ? "请填写有效的画面规格与当前帧"
+                                  : composing
+                                    ? "输入完成后更新画面"
+                                    : offline
+                                      ? "服务未连接 · 保留草稿"
+                                      : livePlaying
+                                        ? "实时播放中 · 低精度"
+                                        : live.loading
+                                          ? live.reply
+                                            ? "更新中 · 保留上一画面"
+                                            : "正在生成实时预览…"
+                                          : live.stale
+                                            ? "上一画面"
+                                            : "实时预览已更新"}
+                            </span>
+                            <span className="mono">
+                              {live.reply
+                                ? `${live.reply.images[0].width} × ${live.reply.images[0].height} · 1 样本 · 帧 ${live.reply.frame}`
+                                : "最高 1280 × 720（竖屏旋转）· 1 样本"}
+                            </span>
+                          </div>
+                        )}
+                        {liveEnabled && live.error && (
+                          <>
+                            <Notice error text={live.error} />
+                            <Button onClick={live.retry}>重试实时预览</Button>
+                          </>
+                        )}
+                        {liveEnabled && (
+                          <PreviewAudio
+                            key={`${projectId}:${sceneId}`}
+                            ref={previewAudio}
+                            projectId={projectId}
+                            active={live.active}
+                            playing={livePlaying && !live.error}
+                            seconds={Number(frame) / frameRate}
+                            duration={Number(frames) / frameRate}
+                            frameDuration={1 / frameRate}
+                            clockKey={sceneId}
+                          />
+                        )}
+                        <div className="frame-strip">
+                          {liveEnabled ? (
+                            <PreviewTimeline
+                              frame={Number(frame)}
+                              maxFrame={Number(frames) - 1}
+                              playing={livePlaying}
+                              disabled={
+                                !live.active || !!live.error || !!settingsError
+                              }
+                              onPlay={() => {
+                                if (!livePlaying)
+                                  previewAudio.current?.unlock();
+                                setLivePlaying((value) => !value);
+                              }}
+                              onSeek={(value) => {
+                                setLivePlaying(false);
+                                setFrame(String(value));
+                              }}
+                            />
+                          ) : (
+                            <div className="frame-buttons">
+                              {previewImages.map((a, i) => (
                                 <Button
-                                  disabled={!!pending}
-                                  onClick={() =>
-                                    void run("取消任务", () =>
-                                      call("cancel_job", { job_id: j.id }),
-                                    )
+                                  key={a.id}
+                                  className={
+                                    i === previewIndex ? "selected" : ""
                                   }
+                                  onClick={() => {
+                                    setPreviewIndex(i);
+                                    setFrame(String(a.metadata.frame));
+                                    setShowMotion(false);
+                                  }}
                                 >
-                                  取消
+                                  帧 {String(a.metadata.frame)}
                                 </Button>
-                              ) : [
-                                  "failed",
-                                  "interrupted",
-                                  "cancelled",
-                                ].includes(j.status) ? (
-                                <Button
+                              ))}
+                            </div>
+                          )}
+                          <label htmlFor="frame-index">当前帧</label>
+                          <input
+                            id="frame-index"
+                            type="number"
+                            min={0}
+                            max={10_000_000}
+                            value={frame}
+                            aria-invalid={!validLiveFrame}
+                            aria-describedby={
+                              !validLiveFrame ? "live-frame-error" : undefined
+                            }
+                            onChange={(e) => {
+                              setLivePlaying(false);
+                              setFrame(e.target.value);
+                            }}
+                          />
+                          <Button
+                            disabled={!draft || !!pending || dirty}
+                            onClick={() => void render("frame")}
+                            aria-label="渲染所选帧"
+                          >
+                            <RefreshCw size={14} />
+                          </Button>
+                        </div>
+                        {!validLiveFrame && (
+                          <Notice error text="当前帧需为 0–10000000 的整数。" />
+                        )}
+                        {!validLiveFrame && (
+                          <span id="live-frame-error" className="sr-only">
+                            当前帧需为 0–10000000 的整数。
+                          </span>
+                        )}
+                        <Notice error text={inspectionError} />
+                        <Disclosure
+                          title="原始 ACEScg 数值"
+                          preference="wgsl.pixel"
+                        >
+                          <div className="pixel-readout">
+                            <div>
+                              <strong>
+                                {liveEnabled
+                                  ? "渲染当前帧后可取样"
+                                  : pixel
+                                    ? "像素 " + pixel.x + ", " + pixel.y
+                                    : "点击预览取样"}
+                              </strong>
+                            </div>
+                            <div className="channels">
+                              {["R", "G", "B", "A"].map((c, i) => (
+                                <span key={c}>
+                                  <b>{c}</b>
+                                  {!liveEnabled && pixel
+                                    ? pixel.values[i]?.toFixed(6)
+                                    : "—"}
+                                </span>
+                              ))}
+                            </div>
+                            <div className="range-summary">
+                              <span>最小 / 最大</span>
+                              <strong>
+                                {!liveEnabled && stats
+                                  ? fmt(
+                                      Math.min(...stats.minimum.slice(0, 3)),
+                                    ) +
+                                    " / " +
+                                    fmt(Math.max(...stats.maximum.slice(0, 3)))
+                                  : "— / —"}
+                              </strong>
+                            </div>
+                          </div>
+                        </Disclosure>
+                      </PreviewPanel>
+                      <aside className="parameter-panel">
+                        {/* Parameters are tuned against the picture, so they lead the inspector. */}
+                        <Disclosure
+                          title="场景参数"
+                          preference="wgsl.parameters"
+                        >
+                          <div className="parameter-fields">
+                            {/* Visual colors keep display appearance separate from scene float RGB. */}
+                            {draft?.parameters.map((p) =>
+                              p.kind === "color" ? (
+                                <ColorField
+                                  key={sceneId + "-" + p.name}
+                                  id={"param-" + p.name}
+                                  label={p.label || p.name}
+                                  value={parameterValue(p) as number[]}
+                                  colorSpace={p.color_space}
                                   disabled={!!pending}
-                                  onClick={() =>
-                                    void run("继续任务", () =>
-                                      call("resume_job", { job_id: j.id }),
-                                    )
+                                  rawDraft={colorDrafts[p.name] ?? null}
+                                  onRawDraftChange={(input) =>
+                                    setColorDrafts((old) => ({
+                                      ...old,
+                                      [p.name]: input,
+                                    }))
                                   }
-                                >
-                                  继续
-                                </Button>
+                                  onChange={(rgb) =>
+                                    changeParameter(p.name, rgb)
+                                  }
+                                />
                               ) : (
-                                <Check size={16} />
-                              )}
-                            </div>
-                            {j.error && (
-                              <p className="job-error">{j.error.message}</p>
+                                <Field
+                                  key={p.name}
+                                  label={p.label || p.name}
+                                  id={"param-" + p.name}
+                                  hint={
+                                    p.minimum !== null || p.maximum !== null
+                                      ? [
+                                          p.minimum ?? "−∞",
+                                          p.maximum ?? "∞",
+                                        ].join(" … ")
+                                      : undefined
+                                  }
+                                >
+                                  {p.kind === "boolean" ? (
+                                    <input
+                                      id={"param-" + p.name}
+                                      type="checkbox"
+                                      checked={Boolean(parameterValue(p))}
+                                      disabled={!!pending}
+                                      onChange={(e) =>
+                                        changeParameter(
+                                          p.name,
+                                          e.target.checked,
+                                        )
+                                      }
+                                    />
+                                  ) : (
+                                    <input
+                                      id={"param-" + p.name}
+                                      type="number"
+                                      step="0.1"
+                                      min={p.minimum ?? undefined}
+                                      max={p.maximum ?? undefined}
+                                      value={String(parameterValue(p))}
+                                      disabled={!!pending}
+                                      onChange={(e) =>
+                                        changeParameter(
+                                          p.name,
+                                          e.target.value === ""
+                                            ? ""
+                                            : Number(e.target.value),
+                                        )
+                                      }
+                                    />
+                                  )}
+                                </Field>
+                              ),
+                            )}
+                            {!draft && (
+                              <p className="empty-small">
+                                选择场景后显示可调参数。
+                              </p>
                             )}
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </section>
-                  <section className="results-panel" aria-label="任务成果">
-                    <div className="section-heading">
-                      <h3>
-                        <ArrowDownToLine size={16} />
-                        任务成果
-                      </h3>
-                      {activeJobId && (
-                        <span className="tiny-label">
-                          {activeJobId.slice(0, 8)}
-                        </span>
-                      )}
-                    </div>
-                    {activeJob && (
-                      <p className="panel-description">
-                        {jobLabel(activeJob)} · {STATUS[activeJob.status]} ·{" "}
-                        {activeJob.settings.width} × {activeJob.settings.height}
-                      </p>
-                    )}
-                    {activeJob?.export_path && (
-                      <div className="export-result" role="status">
-                        <span>
-                          {activeJob.export_completed
-                            ? "已导出至"
-                            : "完成后自动导出至"}{" "}
-                          <code>{activeJob.export_path}</code>
-                        </span>
-                        <Button
-                          aria-label="复制交付文件夹路径"
-                          onClick={() => void copy(activeJob.export_path!)}
-                        >
-                          <Copy size={14} />
-                        </Button>
-                        {activeJob.export_completed &&
-                          activeJob.status === "completed" && (
-                            <OpenExportFolder
-                              directory={activeJob.export_path}
-                            />
-                          )}
-                      </div>
-                    )}
-                    {!artifacts.length && (
-                      <div className="results-empty">
-                        <ArrowDownToLine size={26} />
-                        <strong>
-                          {activeJob &&
-                          ["queued", "running"].includes(activeJob.status)
-                            ? "任务正在执行"
-                            : "选择任务，查看生成成果"}
-                        </strong>
-                        <p>
-                          {activeJob &&
-                          ["queued", "running"].includes(activeJob.status)
-                            ? "完成后可在这里下载文件或导出完整图像序列。"
-                            : "点击左侧任务可查看文件、检查报告和场景快照。"}
-                        </p>
-                      </div>
-                    )}
-                    {!!artifacts.length && (
-                      <p className="panel-description">
-                        单个文件可直接下载；图像序列使用“导出序列”复制全部帧。
-                      </p>
-                    )}
-                    {!!artifacts.length && (
-                      <div className="artifact-strip">
-                        {artifacts
-                          .filter((a) =>
-                            [
-                              "video",
-                              "report",
-                              "source",
-                              "master-frame",
-                              "delivered-frame",
-                              "sequence-manifest",
-                            ].includes(a.kind),
-                          )
-                          .map((a) => (
-                            <a
-                              key={a.id}
-                              href={artifactUrl(a.id, true)}
-                              download
-                            >
-                              <ArrowDownToLine size={13} />
-                              {a.name}
-                              <small>{bytes(a.size_bytes)}</small>
-                            </a>
-                          ))}
-                        {artifacts
-                          .filter((a) => a.kind === "image-sequence")
-                          .map((a) => (
-                            <Button
-                              key={a.id}
-                              disabled={!!pending}
-                              onClick={() => {
-                                // Copy the complete sequence through the shared managed-export operation.
-                                setExportArtifact(a);
-                                setExportDestination(
-                                  `${caps?.workspace}/exports/${a.job_id.slice(0, 8)}-${a.name}`,
-                                );
-                                setExportError("");
-                                setError("");
-                              }}
-                            >
-                              <ArrowDownToLine size={13} />
-                              导出序列 {a.name}
-                            </Button>
-                          ))}
-                      </div>
-                    )}
-                    {exportedPath && (
-                      <div className="export-result" role="status">
-                        <span>
-                          已导出至 <code>{exportedPath}</code>
-                        </span>
-                        <Button
-                          aria-label="复制导出路径"
-                          onClick={() => void copy(exportedPath)}
-                        >
-                          <Copy size={14} />
-                        </Button>
-                        <OpenExportFolder directory={exportedPath} />
-                      </div>
-                    )}
+                        </Disclosure>
+                        {/* Keep logical canvas/time settings next to live feedback, separate from its proxy budget. */}
+                        <Disclosure title="画面规格" preference="wgsl.canvas">
+                          <div className="frame-settings">
+                            <Field label="画面尺寸" id="resolution">
+                              <select
+                                id="resolution"
+                                value={
+                                  Object.entries(caps?.resolutions || {}).find(
+                                    ([, v]) =>
+                                      String(v[0]) === width &&
+                                      String(v[1]) === height,
+                                  )?.[0] || "custom"
+                                }
+                                onChange={(e) => {
+                                  const v = caps?.resolutions[e.target.value];
+                                  if (v) {
+                                    setWidth(String(v[0]));
+                                    setHeight(String(v[1]));
+                                  }
+                                }}
+                              >
+                                <option value="custom">自定义</option>
+                                {Object.entries(caps?.resolutions || {}).map(
+                                  ([label, v]) => (
+                                    <option key={label} value={label}>
+                                      {label} · {v[0]} × {v[1]}
+                                    </option>
+                                  ),
+                                )}
+                              </select>
+                            </Field>
+                            <div className="two-fields">
+                              <Field label="宽度" id="out-width">
+                                <input
+                                  id="out-width"
+                                  type="number"
+                                  min={16}
+                                  max={8192}
+                                  value={width}
+                                  onChange={(e) => setWidth(e.target.value)}
+                                />
+                              </Field>
+                              <Field label="高度" id="out-height">
+                                <input
+                                  id="out-height"
+                                  type="number"
+                                  min={16}
+                                  max={8192}
+                                  value={height}
+                                  onChange={(e) => setHeight(e.target.value)}
+                                />
+                              </Field>
+                            </div>
+                            <div className="two-fields">
+                              <Field label="帧率" id="out-fps">
+                                <select
+                                  id="out-fps"
+                                  value={fps}
+                                  onChange={(e) => setFps(e.target.value)}
+                                >
+                                  {validFrameRates.map((f) => (
+                                    <option
+                                      key={f.numerator + "/" + f.denominator}
+                                      value={f.numerator + "/" + f.denominator}
+                                    >
+                                      {fmt(f.numerator / f.denominator)} fps
+                                    </option>
+                                  ))}
+                                </select>
+                              </Field>
+                              <Field label="总帧数" id="out-frames">
+                                <input
+                                  id="out-frames"
+                                  type="number"
+                                  min={1}
+                                  max={216000}
+                                  value={frames}
+                                  onChange={(e) => setFrames(e.target.value)}
+                                />
+                              </Field>
+                            </div>
+                            <div className="two-fields">
+                              <Field
+                                label="空间采样"
+                                id="out-samples"
+                                hint="正式渲染使用；实时预览固定 1 样本。"
+                              >
+                                <select
+                                  id="out-samples"
+                                  value={samples}
+                                  onChange={(e) => setSamples(e.target.value)}
+                                >
+                                  {[1, 4, 16].map((n) => (
+                                    <option key={n} value={n}>
+                                      {n} 样本 / 像素
+                                    </option>
+                                  ))}
+                                </select>
+                              </Field>
+                              <Field label="起始时间码" id="out-timecode">
+                                <input
+                                  id="out-timecode"
+                                  value={timecode}
+                                  onChange={(e) => setTimecode(e.target.value)}
+                                />
+                              </Field>
+                            </div>
+                            <div className="output-duration">
+                              <span>{fmt(Number(frames) / frameRate)} 秒</span>
+                              <span>
+                                {width} × {height} · {fmt(frameRate)} fps
+                              </span>
+                            </div>
 
-                    {(preview || motion) && (
+                            {settingsError && (
+                              <Notice error text={settingsError} />
+                            )}
+                          </div>
+                        </Disclosure>
+                        {/* The same fixed color contract is visible beside code and delivery. */}
+                        <ColorWorkflow />
+                      </aside>
+                    </div>
+                  </div>
+                </>
+              )}
+              {step === "delivery" && draft && (
+                <>
+                  <div className="delivery-layout">
+                    <section
+                      className="render-settings"
+                      aria-label="交付画面规格"
+                    >
+                      <div className="section-heading">
+                        <h3>画面规格</h3>
+                        <small>所有目标共用</small>
+                      </div>
+                      {/* The preview owns editing; delivery reads the same controlled settings. */}
+                      <dl className="specification-summary">
+                        <div>
+                          <dt>画面尺寸</dt>
+                          <dd>
+                            {width} × {height}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt>帧率</dt>
+                          <dd>{fmt(frameRate)} fps</dd>
+                        </div>
+                        <div>
+                          <dt>总帧数</dt>
+                          <dd>{frames} 帧</dd>
+                        </div>
+                        <div>
+                          <dt>时长</dt>
+                          <dd>{fmt(Number(frames) / frameRate)} 秒</dd>
+                        </div>
+                        <div>
+                          <dt>空间采样</dt>
+                          <dd>{samples} 样本 / 像素</dd>
+                        </div>
+                        <div>
+                          <dt>起始时间码</dt>
+                          <dd>{timecode}</dd>
+                        </div>
+                      </dl>
                       <Button
                         className="outline"
                         onClick={() => setStep("preview")}
                       >
-                        查看画面预览
+                        在预览中修改规格
                         <ChevronRight size={14} />
                       </Button>
+                      {settingsError && <Notice error text={settingsError} />}
+                      <ColorWorkflow />
+                    </section>
+                    <div className="delivery-panel">
+                      <DeliveryDestination
+                        onPickingChange={setDirectoryPicking}
+                        options={caps?.delivery_export}
+                        defaultDirectory={projectDirectory}
+                        value={destination}
+                        error={deliveryDirectoryError}
+                        disabled={!!pending}
+                        onChange={(value) => {
+                          // Clear the matching banner when correcting a rejected path.
+                          if (deliveryDirectoryError) setError("");
+                          setDeliveryDirectory(value);
+                          setDeliveryDirectoryError("");
+                        }}
+                      />
+                      <DeliveryEditor
+                        delivery={delivery}
+                        disabled={!!pending}
+                      />
+                    </div>
+                  </div>
+                  <div className="delivery-review">
+                    <div className="review-summary">
+                      <strong>本次交付</strong>
+                      <span>
+                        {width} × {height} · {fmt(frameRate)} fps ·{" "}
+                        {fmt(Number(frames) / frameRate)} 秒 ·{" "}
+                        {delivery.targets.length} 个目标
+                      </span>
+                      <small>
+                        {delivery.targets
+                          .map(
+                            (target) =>
+                              `${target.configuration.container.toUpperCase()} / ${target.configuration.codec.toUpperCase()}`,
+                          )
+                          .join("、")}
+                      </small>
+                    </div>
+                    <div className="review-actions">
+                      <Button
+                        className="outline"
+                        disabled={
+                          !!pending || !delivery.ready || !!settingsError
+                        }
+                        onClick={() =>
+                          void run("估算资源", async () => {
+                            const v = await call<Record<string, number>>(
+                              "estimate_delivery",
+                              {
+                                settings: settings(),
+                                configurations: delivery.configurations,
+                              },
+                            );
+                            setEstimate({ values: v, recipe: deliveryRecipe });
+                            return v;
+                          })
+                        }
+                      >
+                        估算资源
+                      </Button>
+                      <Button
+                        className="primary"
+                        disabled={
+                          dirty ||
+                          directoryPicking ||
+                          !!pending ||
+                          !delivery.ready ||
+                          !!settingsError ||
+                          !caps?.delivery_export
+                        }
+                        onClick={() => void render("delivery")}
+                      >
+                        <Play size={15} />
+                        提交交付 · {delivery.targets.length}
+                      </Button>
+                    </div>
+                    {estimate?.recipe === deliveryRecipe && (
+                      <p className="estimate">
+                        未压缩缓存上限{" "}
+                        <strong>
+                          {bytes(estimate.values.cache_upper_bound_bytes)}
+                        </strong>
+                      </p>
                     )}
-                  </section>
-                </div>
-                <div className="step-actions">
-                  <Button onClick={() => setStep("delivery")}>
-                    返回设置交付
-                  </Button>
-                </div>
-              </>
-            )}
+                    {(dirty || !delivery.ready) && (
+                      <div className="delivery-blocker">
+                        <span>
+                          {dirty
+                            ? "当前场景有未保存修改，请返回编辑并保存。"
+                            : "请完成有效且不重复的交付格式设置，再提交任务。"}
+                        </span>
+                        {dirty && (
+                          <Button onClick={() => setStep("preview")}>
+                            返回保存场景
+                            <ChevronRight size={14} />
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+              {step === "jobs" && (
+                <>
+                  <div className="jobs-layout">
+                    <section className="job-panel">
+                      <div className="section-heading">
+                        <span>
+                          <Activity size={16} />
+                          任务队列 <small>{jobTotal} 个任务 · 每页 8 个</small>
+                        </span>
+                      </div>
+                      {!jobs.length ? (
+                        <div className="empty-small">
+                          <p>
+                            提交预览或交付后，可在这里查看进度、成果和恢复任务。
+                          </p>
+                          <Button onClick={() => navigate("delivery")}>
+                            前往交付
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="jobs">
+                          {jobs.map((j) => (
+                            <div
+                              className={
+                                "job-row " +
+                                (j.id === activeJobId ? "active" : "")
+                              }
+                              key={j.id}
+                            >
+                              <Button
+                                className="job-identity"
+                                aria-pressed={j.id === activeJobId}
+                                onClick={() => {
+                                  sampleRequest.current++;
+                                  setArtifacts([]);
+                                  setExportedPath("");
+                                  setActiveJobId(j.id);
+                                  setSelectedJob(j);
+                                }}
+                              >
+                                <Film size={16} />
+                                <span>
+                                  {jobLabel(j)} · {j.id.slice(0, 8)}
+                                  <small>
+                                    {j.settings.width} × {j.settings.height} ·{" "}
+                                    {j.frame_indices
+                                      ? `${j.frame_indices.length} 个关键帧`
+                                      : `${j.settings.frames} 帧`}
+                                  </small>
+                                </span>
+                              </Button>
+                              <div className="job-progress">
+                                <span className={`state-chip job-${j.status}`}>
+                                  {/* The stage adds detail only while work is active. */}
+                                  {STATUS[j.status]}
+                                  {["queued", "running"].includes(j.status) &&
+                                    " · " + j.stage}
+                                </span>
+                                <progress
+                                  max={1}
+                                  value={j.progress}
+                                  aria-label={
+                                    "任务 " + j.id.slice(0, 8) + " 进度"
+                                  }
+                                />
+                              </div>
+                              <JobElapsed job={j} />
+                              <div className="job-controls">
+                                {["queued", "running"].includes(j.status) ? (
+                                  <Button
+                                    disabled={!!pending}
+                                    onClick={() =>
+                                      void run("取消任务", () =>
+                                        call("cancel_job", { job_id: j.id }),
+                                      )
+                                    }
+                                  >
+                                    取消
+                                  </Button>
+                                ) : [
+                                    "failed",
+                                    "interrupted",
+                                    "cancelled",
+                                  ].includes(j.status) ? (
+                                  <Button
+                                    disabled={!!pending}
+                                    onClick={() =>
+                                      void run("继续任务", () =>
+                                        call("resume_job", { job_id: j.id }),
+                                      )
+                                    }
+                                  >
+                                    继续
+                                  </Button>
+                                ) : (
+                                  <Check size={16} />
+                                )}
+                              </div>
+                              {j.error && (
+                                <p className="job-error">{j.error.message}</p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                    <section className="results-panel" aria-label="任务成果">
+                      <div className="section-heading">
+                        <h3>
+                          <ArrowDownToLine size={16} />
+                          任务成果
+                        </h3>
+                        {activeJobId && (
+                          <span className="tiny-label">
+                            {activeJobId.slice(0, 8)}
+                          </span>
+                        )}
+                      </div>
+                      {activeJob && (
+                        <p className="panel-description">
+                          {jobLabel(activeJob)} · {STATUS[activeJob.status]} ·{" "}
+                          {activeJob.settings.width} ×{" "}
+                          {activeJob.settings.height}
+                        </p>
+                      )}
+                      {activeJob?.export_path && (
+                        <div className="export-result" role="status">
+                          <span>
+                            {activeJob.export_completed
+                              ? "已导出至"
+                              : "完成后自动导出至"}{" "}
+                            <code>{activeJob.export_path}</code>
+                          </span>
+                          <Button
+                            aria-label="复制交付文件夹路径"
+                            onClick={() => void copy(activeJob.export_path!)}
+                          >
+                            <Copy size={14} />
+                          </Button>
+                          {activeJob.export_completed &&
+                            activeJob.status === "completed" && (
+                              <OpenExportFolder
+                                directory={activeJob.export_path}
+                              />
+                            )}
+                        </div>
+                      )}
+                      {!artifacts.length && (
+                        <div className="results-empty">
+                          <ArrowDownToLine size={26} />
+                          <strong>
+                            {activeJob &&
+                            ["queued", "running"].includes(activeJob.status)
+                              ? "任务正在执行"
+                              : "选择任务，查看生成成果"}
+                          </strong>
+                          <p>
+                            {activeJob &&
+                            ["queued", "running"].includes(activeJob.status)
+                              ? "完成后可在这里下载文件或导出完整图像序列。"
+                              : "点击左侧任务可查看文件、检查报告和场景快照。"}
+                          </p>
+                        </div>
+                      )}
+                      {!!artifacts.length && (
+                        <p className="panel-description">
+                          单个文件可直接下载；图像序列使用“导出序列”复制全部帧。
+                        </p>
+                      )}
+                      {!!artifacts.length && (
+                        <div className="artifact-strip">
+                          {artifacts
+                            .filter((a) =>
+                              [
+                                "video",
+                                "report",
+                                "source",
+                                "master-frame",
+                                "delivered-frame",
+                                "sequence-manifest",
+                              ].includes(a.kind),
+                            )
+                            .map((a) => (
+                              <a
+                                key={a.id}
+                                href={artifactUrl(a.id, true)}
+                                download
+                              >
+                                <ArrowDownToLine size={13} />
+                                {a.name}
+                                <small>{bytes(a.size_bytes)}</small>
+                              </a>
+                            ))}
+                          {artifacts
+                            .filter((a) => a.kind === "image-sequence")
+                            .map((a) => (
+                              <Button
+                                key={a.id}
+                                disabled={!!pending}
+                                onClick={() => {
+                                  // Copy the complete sequence through the shared managed-export operation.
+                                  setExportArtifact(a);
+                                  setExportDestination(
+                                    `${caps?.workspace}/exports/${a.job_id.slice(0, 8)}-${a.name}`,
+                                  );
+                                  setExportError("");
+                                  setError("");
+                                }}
+                              >
+                                <ArrowDownToLine size={13} />
+                                导出序列 {a.name}
+                              </Button>
+                            ))}
+                        </div>
+                      )}
+                      {exportedPath && (
+                        <div className="export-result" role="status">
+                          <span>
+                            已导出至 <code>{exportedPath}</code>
+                          </span>
+                          <Button
+                            aria-label="复制导出路径"
+                            onClick={() => void copy(exportedPath)}
+                          >
+                            <Copy size={14} />
+                          </Button>
+                          <OpenExportFolder directory={exportedPath} />
+                        </div>
+                      )}
+
+                      {(preview || motion) && (
+                        <Button
+                          className="outline"
+                          onClick={() => setStep("preview")}
+                        >
+                          查看画面预览
+                          <ChevronRight size={14} />
+                        </Button>
+                      )}
+                    </section>
+                  </div>
+                </>
+              )}
+            </div>
+            <MotionWorkbench
+              jobActions={jobActions}
+              projectDirectory={projectDirectory}
+              ref={motionEditor}
+              projectId={projectId}
+              active={
+                tab === "workspace" &&
+                family === "motion" &&
+                !sequenceDelivery &&
+                ["preview", "delivery", "jobs"].includes(step)
+              }
+              step={step}
+              onStepChange={setStep}
+              onSelected={selectMotion}
+              onSessionChange={setMotionSession}
+              onTemplates={setMotionTemplates}
+            />
           </div>
-          <MotionWorkbench
-            projectDirectory={projectDirectory}
-            ref={motionEditor}
-            projectId={projectId}
-            active={tab === "workspace" && family === "motion"}
-            step={step}
-            onStepChange={setStep}
-            onSelected={selectMotion}
-            onSessionChange={setMotionSession}
-            onTemplates={setMotionTemplates}
-          />
         </section>
       </main>
       {tab === "mcp" && (
         <main className="page-content">
           <div className="page-heading">
             <div>
-              <span className="tiny-label">MODEL CONTEXT PROTOCOL</span>
               <h1>让模型直接创作与交付</h1>
               <p>
                 {operations.length} 个类型化操作，共用相同场景、任务和验证数据。
@@ -2373,18 +2549,7 @@ export default function App() {
           </div>
         </main>
       )}
-      <footer className="app-footer">
-        <span>{activeProject?.name || "本地工作区"}</span>
-        <span>
-          {family === "motion" ? (
-            // Preview transfer is selected independently from delivery.
-            "HDR / SDR 动画 · 自动 HDR / sRGB 预览"
-          ) : (
-            <>ACES 2.0 · {caps?.color.sha256.slice(0, 12) || "配置加载中"}</>
-          )}{" "}
-          · v{caps?.version || "0.1.0"}
-        </span>
-      </footer>
+
       <Modal
         open={projectModal}
         title="新建项目"

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -34,6 +34,7 @@ async function setup(page: Page, engine: MotionSpec["engine"]) {
   );
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "代码", exact: true }).click();
   await page
     .getByLabel("当前作品", { exact: true })
     .selectOption(`motion:${saved.record.id}`);

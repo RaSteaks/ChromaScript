@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import type { MotionReply, MotionSpec, MotionSourceSpace } from "../src/types";
@@ -359,7 +359,7 @@ test("linear pipeline UI preserves drafts and supports keyboard and accessibilit
     },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })

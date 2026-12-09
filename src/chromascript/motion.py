@@ -42,7 +42,7 @@ from .subtitles import freeze_subtitles
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 RUNTIME = FRONTEND / "motion" / "runtime.mjs"
 SDR_RUNTIME = FRONTEND / "motion" / "sdr-runtime.mjs"
-MotionEngine = Literal["three-float-v1", "remotion-sdr-v1"]
+MotionEngine = Literal["three-float-v1", "remotion-sdr-v1", "python-float-v1"]
 IMPORTS = ["three", "chromascript:assets"]
 
 
@@ -58,7 +58,7 @@ class MotionOutput(MotionTiming):
     # Spatial supersampling is independent of preview resolution and source precision.
     render_scale: Literal[1, 2, 4] = 2
     # Independent frame producers; the final video keeps one ordered encoder.
-    render_workers: Literal[1, 2, 4] = Field(default=1, description="Independent float frame producers; 1, 2 or 4. Frames retain absolute time and feed one ordered video encoder. React SDR supports 1 only.")
+    render_workers: Literal[1, 2, 4] = Field(default=1, description="Independent float frame producers; 1, 2 or 4. Frames retain absolute time and feed one ordered video encoder. Python and React SDR support 1 only.")
     video_processing: Literal["auto", "reference"] = Field(default="auto", description="Auto uses GPU video processing for float video-only output; reference preserves CPU processing. EXR masters remain unchanged.")
     video_encoder: Literal["auto", "software", "hardware"] = Field(default="auto", description="H.264/HEVC: auto uses measured VideoToolbox where available, software retains x264/x265, hardware requires a passing native probe. ProRes 422 HQ: auto/software use prores_ks; hardware requires the device's Apple ProRes engine (checked by get_motion_delivery_options, re-verified at the frozen raster on submit), never a fallback.")
     video_quality: Literal["quality", "balanced", "speed"] = "quality"
@@ -116,9 +116,9 @@ def prores_hq_frame_bits(width: int, height: int) -> int:
     return blocks * bits_per_block
 
 
-def resolve_motion_output(engine: MotionEngine, output: MotionOutput | None) -> MotionOutput:
+def resolve_motion_output(engine: MotionEngine | Literal["sequence-v1"], output: MotionOutput | None) -> MotionOutput:
     """Estimate and submission agree on engine-specific master defaults."""
-    floating = engine == "three-float-v1"
+    floating = engine != "remotion-sdr-v1"
     output = output or (
         MotionOutput() if floating else MotionOutput(master_bit_depth=None, video="srgb", video_processing="reference")
     )
@@ -131,6 +131,8 @@ def resolve_motion_output(engine: MotionEngine, output: MotionOutput | None) -> 
         )
     if floating and output.master_bit_depth is None and output.video == "none":
         raise ChromaError("motion_output", "仅视频模式需要选择视频格式；或选择 EXR 母版精度。")
+    if engine == "python-float-v1" and (output.render_workers != 1 or output.temporal_samples != 1):
+        raise ChromaError("motion_output", "Python 动画需要单路渲染、每帧一次时间采样。")
     if not floating and output.render_workers != 1:
         raise ChromaError("motion_output", "并行帧渲染目前支持 Three.js 浮点动画；React SDR 请使用单路。")
     return output
@@ -142,13 +144,13 @@ class MotionSource(Model):
     code: str = Field(
         min_length=1,
         max_length=200_000,
-        description="Float: Three.js factory returning scene/camera/update in source_color_space. SDR: default React TSX component, display-referred sRGB screenshot.",
+        description="Float: Three.js factory or trusted Python render(t, frame, width, height) returning float32 RGB(A) in source_color_space. SDR: default React TSX component, display-referred sRGB screenshot.",
     )
     # Extra modules belong to this revision; code remains the backward-compatible entry.
     files: dict[str, str] = Field(
         default_factory=dict,
         max_length=128,
-        description="Relative TS/TSX/JS/JSX chapter paths mapped to source; import them from code.",
+        description="Revision-owned relative module paths mapped to source (.py for Python, TS/TSX/JS/JSX for browser engines).",
     )
     assets: dict[str, str] = Field(
         default_factory=dict, max_length=16,
@@ -156,7 +158,7 @@ class MotionSource(Model):
     )
     @model_validator(mode="after")
     def valid_sources(self) -> MotionSource:
-        validate_sources(self.code, self.files)
+        validate_sources(self.code, self.files, self.engine if isinstance(self, MotionSpec) else "three-float-v1")
         validate_assets(self.assets)
         # glTF factors/vertex colors and color textures have a defined Rec.709 basis.
         # The current float texture contract cannot relabel those as AP1/BT.2020.
@@ -180,6 +182,8 @@ class MotionSpec(MotionSource):
     def valid_pipeline(self) -> MotionSpec:
         if self.engine == "remotion-sdr-v1" and (self.source_color_space != SOURCE_SPACE or self.preserved_layers):
             raise ValueError("SDR 网页源不支持场景线性颜色空间或浮点升级图层")
+        if self.engine == "python-float-v1" and (self.assets or self.preserved_layers):
+            raise ValueError("Python 动画只支持 Python 源码模块。")
         graphs = [self, *self.preserved_layers]
         if sum(len(s.code) + sum(map(len, s.files.values())) for s in graphs) > 2_000_000:
             raise ValueError("包含保留图层在内的全部源码最多 2000000 字符")
@@ -215,7 +219,13 @@ def blank_motion(
     engine: MotionEngine = "three-float-v1", source_color_space: MotionSourceSpace | None = None,
 ) -> MotionSpec:
     """An empty runnable contract, without example objects, text, lights or animation."""
-    if engine == "remotion-sdr-v1":
+    if engine == "python-float-v1":
+        code = """import numpy as np
+
+def render(t: float, frame: int, width: int, height: int) -> np.ndarray:
+    return np.zeros((height, width, 4), dtype=np.float32)
+"""
+    elif engine == "remotion-sdr-v1":
         code = """// An empty SDR composition. Add React, SVG or ThreeCanvas content here.
 export default function Animation() {
   return null;
@@ -244,9 +254,11 @@ export default function createScene({width, height}: {width: number; height: num
 
 def templates() -> dict[str, MotionSpec]:
     from .motion_sdr_templates import sdr_templates
+    from .python_motion import TEMPLATE
 
     return {
         **sdr_templates(),
+        "python": MotionSpec(name="Python 光带", engine="python-float-v1", code=TEMPLATE, source_color_space="ACEScg"),
         "radiance": MotionSpec(
             name="HDR 光能渐变",
             code="""import * as THREE from "three";
@@ -333,9 +345,9 @@ def motion_environment() -> dict[str, Any]:
         "imports": IMPORTS,
         "source_modules": {
             "field": "files", "max_files": 128, "max_total_characters": 2_000_000,
-            "extensions": [".ts", ".tsx", ".js", ".jsx"],
+            "extensions": [".ts", ".tsx", ".js", ".jsx", ".py"],
             "resolution": "relative virtual paths only; explicit extension or extensionless/index",
-            "entry": {"three-float-v1": "Animation.ts", "remotion-sdr-v1": "Animation.tsx"},
+            "entry": {"three-float-v1": "Animation.ts", "remotion-sdr-v1": "Animation.tsx", "python-float-v1": "Animation.py"},
         },
         "local_gltf": {
             "operation": "chromascript.import_motion_gltf",
@@ -363,6 +375,13 @@ def motion_environment() -> dict[str, Any]:
             "display_encoding_stage": "preview/video exits only",
         },
         "engines": {
+            "python-float-v1": {
+                "render_available": True, "preview_available": True,
+                "imports": ["numpy", "PIL"], "entry": "Animation.py", "extensions": [".py"],
+                "source_color_spaces": SOURCE_SPACES, "default_source_color_space": SOURCE_SPACE,
+                "source_precision": "float32 ndarray", "scene_linear_master": True,
+                "preview_operation": "render_motion_frame", "documentation_topic": "python",
+            },
             "three-float-v1": {
                 "imports": IMPORTS,
                 "source_color_spaces": SOURCE_SPACES,
@@ -441,6 +460,9 @@ def motion_identity() -> dict[str, Any]:
         Path(__file__),
         Path(__file__).with_name("motion_worker.py"),
         Path(__file__).with_name("motion_render.py"),
+        *(Path(__file__).with_name(name) for name in (
+            "python_motion.py", "python_runner.py", "sequence_render.py", "sequence_color.py", "appearance.py", "gpu.py",
+        )),
         Path(__file__).with_name("motion_processing.py"),
         Path(__file__).with_name("motion_parallel.py"),
         Path(__file__).with_name("motion_video_render.py"),
@@ -466,15 +488,19 @@ def motion_identity() -> dict[str, Any]:
         executable = shutil.which(name)
         if executable:
             try:
-                version = subprocess.run(
+                build = subprocess.run(
                     [executable, flag], capture_output=True, text=True, timeout=5
                 )
-                executables[name] = (version.stdout or version.stderr).splitlines()[0]
+                executables[name] = (build.stdout or build.stderr).splitlines()[0]
             except (OSError, subprocess.TimeoutExpired, IndexError):
                 executables[name] = "unavailable"
         else:
             executables[name] = None
+    from importlib.metadata import version
+
     return {
+        "numeric_runtime": {name: version(name) for name in ("numpy", "pillow", "wgpu", "OpenImageIO", "opencolorio")},
+        "python": platform.python_version(),
         "renderer_sha256": digest.hexdigest(),
         "color_configuration": color_info(),
         "packages": env["packages"],
@@ -556,7 +582,7 @@ class MotionOperations:
         self, engine: MotionEngine = "three-float-v1"
     ) -> dict[str, Any]:
         encoders = available_encoders()
-        floating = engine == "three-float-v1"
+        floating = engine != "remotion-sdr-v1"
         choices = (
             [{"value": "none", "label": "仅 ACEScg EXR 母版", "available": True}]
             if floating
@@ -636,10 +662,10 @@ class MotionOperations:
             "master_archive": "zip-stream" if floating else None,
             "preview": "sRGB SDR; independent of delivery",
             "render_scales": [1, 2, 4],
-            "temporal_samples": [1, 4, 8, 16],
+            "temporal_samples": [1] if engine == "python-float-v1" else [1, 4, 8, 16],
             "output_frame_rate": "independent rational rate; source timebase preserved",
             "time_sampling_policy": "hold-centered-v1",
-            "render_workers": [1, 2, 4] if floating else [1],
+            "render_workers": [1, 2, 4] if engine == "three-float-v1" else [1],
             "video_processing": ["auto", "reference"] if floating else ["reference"],
             "video_encoders": ["auto", "software", "hardware"],
             "video_qualities": ["quality", "balanced", "speed"],
@@ -695,7 +721,7 @@ class MotionOperations:
         if review and review.get("source_sha256") == digest:
             return review
         return {
-            "status": "unreviewed" if spec.engine == "three-float-v1" else "not_applicable",
+            "status": "unreviewed" if spec.engine != "remotion-sdr-v1" else "not_applicable",
             "source_sha256": digest,
         }
 
@@ -707,7 +733,7 @@ class MotionOperations:
         self._motion_project(record["project_id"], True)
         if rid != expected_revision_id:
             raise ChromaError("revision_conflict", "动画修订已改变，请重新审核最新源码。")
-        if spec.engine != "three-float-v1":
+        if spec.engine == "remotion-sdr-v1":
             raise ChromaError("motion_review", "SDR 网页源不适用场景线性源码审核。")
         if not 1 <= len(reviewer.strip()) <= 120 or not 1 <= len(notes.strip()) <= 4000:
             raise ChromaError("motion_review", "请填写审核人（1–120 字）和审核依据（1–4000 字）。")
@@ -843,7 +869,7 @@ class MotionOperations:
         if rid != expected_revision_id:
             raise ChromaError("revision_conflict", "动画修订已改变，请保留草稿并重新读取。", current_revision_id=rid)
         if spec.engine != "three-float-v1":
-            raise ChromaError("motion_color", "SDR 截图不能升级为原生宽色域场景。")
+            raise ChromaError("motion_color", "保留图层升级仅支持 Three.js 浮点动画。")
         if source_color_space == spec.source_color_space:
             return self.get_motion_scene(scene_id)
         previous = MotionSource(code=spec.code, files=spec.files, assets=spec.assets, source_color_space=spec.source_color_space)
@@ -867,6 +893,8 @@ class MotionOperations:
     )
     def compile_motion_preview(self, spec: MotionSpec, hdr_preview: StrictBool = False) -> dict[str, Any]:
         # Changing the compiler/bridge cannot resurrect cached HTML from an older runtime.
+        if spec.engine == "python-float-v1":
+            raise ChromaError("motion_preview", "Python 动画请调用 render_motion_frame 获取后端 PNG 预览。")
         result = compile_preview(canonical(spec.model_dump()), motion_identity()["renderer_sha256"], hdr_preview)
         # Cached compilation gets a fresh bridge identity on every mount, so retry
         # cannot collide with the still-mounted previous successful picture.
@@ -1000,7 +1028,7 @@ class MotionOperations:
             )
         if not 1 <= len(idempotency_key) <= 200:
             raise ChromaError("idempotency_key", "Supply a key of 1..200 characters")
-        if not motion_environment()["render_available"]:
+        if spec.engine != "python-float-v1" and not motion_environment()["render_available"]:
             raise ChromaError(
                 "motion_unavailable",
                 "本地浮点渲染需要动画依赖和 Chrome；请运行 ./install.sh 并安装 Chrome。",

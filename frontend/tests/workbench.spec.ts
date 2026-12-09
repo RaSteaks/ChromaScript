@@ -1,9 +1,29 @@
-// Five-stage navigation includes Sound before delivery.
 import { openExamples } from "./workspace-navigation";
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync } from "node:fs";
 import type { Artifact, Job, SceneReply } from "../src/types";
+
+// Each editor test selects its own saved WGSL scene. Test order and the last
+// project opened by the sound/animation suites must not decide its fixtures.
+async function openSavedScene(page: Page) {
+  const { token } = await (await page.request.get("/api/session")).json();
+  const headers = { Authorization: "Bearer " + token };
+  const created = await page.request.post("/api/operations/create_project", {
+    headers,
+    data: { name: "工作区验证 " + Date.now() },
+  });
+  expect(created.ok()).toBe(true);
+  const { project } = await created.json();
+  const source = await page.request.post("/api/operations/create_scene", {
+    headers,
+    data: { project_id: project.id, template_id: "gradient" },
+  });
+  expect(source.ok()).toBe(true);
+  await page.goto("/");
+  await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  return (await source.json()) as SceneReply;
+}
 
 // Exercise the same visible stage controls a user follows; no hidden-panel interactions.
 async function stage(
@@ -11,18 +31,22 @@ async function stage(
   name: "scene" | "preview" | "delivery" | "jobs",
 ) {
   const labels = {
-    scene: "1. 选择作品",
-    preview: "2. 编辑与预览",
-    delivery: "4. 设置交付",
-    jobs: "5. 任务与成果",
+    scene: "作品",
+    preview: "代码",
+    delivery: "交付",
+    jobs: "任务",
   };
   await page
     .getByRole("navigation", { name: "创作流程" })
     .getByRole("button", { name: labels[name], exact: true })
     .click();
-  await expect(page.locator("#workflow-title")).toHaveText(
-    labels[name].slice(3),
-  );
+  await expect(page.locator("#workflow-title")).toHaveText(labels[name]);
+  if (name === "delivery") {
+    // Native format checks exercise the single-work target. Empty projects
+    // keep their existing create/open prerequisite instead of a target rail.
+    const work = page.getByRole("button", { name: /^单个作品 ·/ });
+    if (await work.count() && await work.isEnabled()) await work.click();
+  }
 }
 
 test("selected job previews survive queue pagination and retain scene ownership", async ({
@@ -106,6 +130,10 @@ test("selected job previews survive queue pagination and retain scene ownership"
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
+    .getByRole("navigation", { name: "创作流程" })
+    .getByRole("button", { name: "代码", exact: true })
+    .click();
+  await page
     .getByLabel("当前作品", { exact: true })
     .selectOption(`wgsl:${first.record.id}`);
   await stage(page, "jobs");
@@ -177,8 +205,8 @@ test("project, scene, saved revision, real preview and keyboard pixel sampling",
   await openExamples(page);
   await page.getByRole("button", { name: /螺旋粒子/ }).click();
   await expect(
-    page.getByRole("heading", { name: "螺旋粒子", exact: true }),
-  ).toBeVisible();
+    page.getByLabel("当前作品").locator("option:checked"),
+  ).toHaveText("螺旋粒子");
   await page.getByLabel("曝光（档）", { exact: true }).fill("0.5");
   await expect(page.getByText("未保存", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "保存作品", exact: true }).click();
@@ -223,7 +251,7 @@ test("project, scene, saved revision, real preview and keyboard pixel sampling",
 test("linked format choices preserve compatible values and repair conflicts", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "delivery");
   const target = page.getByRole("group", { name: "交付目标 1", exact: true });
   const field = (name: string) => target.getByLabel(name, { exact: true });
@@ -305,7 +333,7 @@ test("MCP operation explorer uses the shared service", async ({ page }) => {
 });
 
 test("accessibility and responsive workstation", async ({ page }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await expect(page.locator(".engine-state")).toContainText("Metal");
   // Every stage is a different layout, including long delivery forms and the result list.
   for (const name of ["scene", "preview", "delivery", "jobs"] as const) {
@@ -326,7 +354,7 @@ test("accessibility and responsive workstation", async ({ page }) => {
     .analyze();
   expect(results.violations).toEqual([]);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   for (const name of ["scene", "preview", "delivery", "jobs"] as const) {
     await stage(page, name);
     expect(
@@ -354,7 +382,7 @@ test("accessibility and responsive workstation", async ({ page }) => {
 test("offline feedback preserves local draft and reconnects", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await expect(page.locator(".engine-state")).toContainText("Metal");
   await stage(page, "preview");
   const editor = page.getByLabel("WGSL 场景代码");
@@ -366,7 +394,7 @@ test("offline feedback preserves local draft and reconnects", async ({
       route.abort("failed"),
     );
     await expect(
-      page.getByText("本地服务暂不可用，编辑内容已保留。"),
+      page.getByText("服务未连接"),
     ).toBeVisible({ timeout: 10000 });
     await expect(editor).toHaveText(old + "\n// local draft", {
       useInnerText: true,
@@ -374,7 +402,7 @@ test("offline feedback preserves local draft and reconnects", async ({
     await page.unroute("**/api/operations/list_jobs");
     await page.getByRole("button", { name: "重新连接", exact: true }).click();
     await expect(
-      page.getByText("本地服务暂不可用，编辑内容已保留。"),
+      page.getByText("服务未连接"),
     ).not.toBeVisible();
   }
 });
@@ -382,7 +410,7 @@ test("offline feedback preserves local draft and reconnects", async ({
 test("image sequence export preserves destination on errors and copies all frames", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await expect(page.locator(".engine-state")).toContainText("Metal");
   await stage(page, "preview");
   await expect(page.getByLabel("宽度", { exact: true })).toBeVisible();
@@ -398,7 +426,7 @@ test("image sequence export preserves destination on errors and copies all frame
     target.getByLabel("视频 / 图像编码", { exact: true }),
   ).toHaveValue("exr");
   await page.getByRole("button", { name: /^提交交付/ }).click();
-  await expect(page.locator("#workflow-title")).toHaveText("任务与成果");
+  await expect(page.locator("#workflow-title")).toHaveText("任务");
   await page
     .getByRole("button", { name: /^导出序列 delivery-exr-/ })
     .click({ timeout: 20000 });
@@ -431,13 +459,14 @@ test("image sequence export preserves destination on errors and copies all frame
 test("multiple targets constrain frame rates and remain independent", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "delivery");
   const first = page.getByRole("group", { name: "交付目标 1", exact: true });
   await expect(
     first.getByLabel("封装 / 图像格式", { exact: true }),
   ).toBeEnabled();
   await stage(page, "preview");
+  await page.locator("summary").filter({hasText:"画面规格"}).click();
   await page.getByLabel("帧率", { exact: true }).selectOption("120/1");
   await stage(page, "delivery");
   await page.getByRole("button", { name: "添加交付目标", exact: true }).click();
@@ -479,7 +508,7 @@ test("multiple targets constrain frame rates and remain independent", async ({
 test("failed and stale linked requests preserve the most recent selection", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "delivery");
   const target = page.getByRole("group", { name: "交付目标 1", exact: true });
   const container = target.getByLabel("封装 / 图像格式", { exact: true });
@@ -526,13 +555,14 @@ test("failed and stale linked requests preserve the most recent selection", asyn
 test("workflow stages retain drafts and provide clear prerequisites", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await expect(page.locator(".engine-state")).toContainText("Metal");
   await stage(page, "preview");
   await expect(page.locator("#workflow-title")).toBeFocused();
   const editor = page.getByLabel("WGSL 场景代码");
   const original = await editor.innerText();
   await editor.fill(original + "\n// workflow draft");
+  await page.locator("summary").filter({hasText:"画面规格"}).click();
   await page.getByLabel("总帧数", { exact: true }).fill("17");
   await stage(page, "delivery");
   await expect(
@@ -564,8 +594,8 @@ test("workflow stages retain drafts and provide clear prerequisites", async ({
   });
   await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
   await expect(page).toHaveTitle("MCP 接口 · ChromaScript");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
-  await expect(page).toHaveTitle("编辑与预览 · ChromaScript");
+  await page.getByRole("button", { name: "代码", exact: true }).click();
+  await expect(page).toHaveTitle("代码 · ChromaScript");
   await expect(editor).toHaveText(original + "\n// workflow draft", {
     useInnerText: true,
   });
@@ -578,7 +608,7 @@ test("empty workflow directs users to create a scene", async ({ page }) => {
   );
   await page.goto("/");
   await expect(page.locator(".engine-state")).toContainText("Metal");
-  await expect(page.locator("#workflow-title")).toHaveText("选择作品");
+  await expect(page.locator("#workflow-title")).toHaveText("剪辑");
   await stage(page, "delivery");
   await expect(
     page.getByRole("heading", { name: "先选择一个场景", exact: true }),
@@ -597,7 +627,7 @@ test("empty workflow directs users to create a scene", async ({ page }) => {
 test("failed delivery stays editable and idempotent retry opens task results", async ({
   page,
 }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await expect(page.locator(".engine-state")).toContainText("Metal");
   await stage(page, "preview");
   await page.getByLabel("宽度", { exact: true }).fill("64");
@@ -627,12 +657,12 @@ test("failed delivery stays editable and idempotent retry opens task results", a
   );
   await page.getByRole("button", { name: /^提交交付/ }).click();
   await expect(page.getByRole("alert")).toBeVisible();
-  await expect(page.locator("#workflow-title")).toHaveText("设置交付");
+  await expect(page.locator("#workflow-title")).toHaveText("交付");
   await expect(
     page.getByRole("region", { name: "交付画面规格" }),
   ).toContainText("3 帧");
   await page.getByRole("button", { name: /^提交交付/ }).click();
-  await expect(page.locator("#workflow-title")).toHaveText("任务与成果");
+  await expect(page.locator("#workflow-title")).toHaveText("任务");
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
   await expect(
@@ -651,7 +681,7 @@ test("legacy daemon cannot silently restore the mixed color menu", async ({
     delete value.color_encoding;
     await route.fulfill({ json: value });
   });
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "delivery");
   const target = page.getByRole("group", { name: "交付目标 1", exact: true });
   await expect(target.getByRole("alert")).toContainText("本地服务需要更新");
@@ -671,9 +701,9 @@ test("short desktop layouts keep preview and keyboard form controls reachable", 
   page,
 }) => {
   await page.setViewportSize({ width: 1024, height: 700 });
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "preview");
-  // The persistent library adds document content; the media remains fully reachable.
+  // Verify the picture stays reachable inside the desktop page scroller.
   await page.locator(".preview-stage").scrollIntoViewIfNeeded();
   const media = await page.locator(".preview-stage").boundingBox();
   expect(media).not.toBeNull();
@@ -711,7 +741,7 @@ test("short desktop layouts keep preview and keyboard form controls reachable", 
 });
 
 test("new project creation guards a retained scene draft", async ({ page }) => {
-  await page.goto("/");
+  await openSavedScene(page);
   await stage(page, "preview");
   const editor = page.getByLabel("WGSL 场景代码");
   const original = await editor.innerText();
@@ -764,8 +794,8 @@ test("clearing a project clears its task and results context", async ({
   await expect(
     page
       .getByRole("navigation", { name: "创作流程" })
-      .getByRole("button", { name: "5. 任务与成果", exact: true }),
-  ).toContainText("0 个任务");
+      .getByRole("button", { name: "任务", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
 });
 
 test("original pixel inspection stays scoped to the preview step", async ({
@@ -779,10 +809,53 @@ test("original pixel inspection stays scoped to the preview step", async ({
       json: { error: { message: "原始帧缓存不可用，请重新渲染预览。" } },
     });
   });
-  await page.goto("/");
+  const scene = await openSavedScene(page);
+  // The read boundary only needs historical artifact references for this
+  // missing-cache case. No delivery from an earlier test is required.
+  const job = {
+    id: "historical-frame",
+    scene_id: scene.record.id,
+    project_id: scene.record.project_id,
+    revision_id: scene.revision_id,
+    kind: "frame",
+    status: "completed",
+    stage: "completed",
+    progress: 1,
+    settings: {
+      width: 32,
+      height: 32,
+      frames: 1,
+      fps: { numerator: 24, denominator: 1 },
+    },
+    completed_frames: 1,
+  };
+  await page.route("**/api/operations/list_jobs", (route) =>
+    route.fulfill({ json: { items: [job], total: 1 } }),
+  );
+  await page.route("**/api/operations/get_job", (route) =>
+    route.fulfill({
+      json: {
+        job,
+        artifacts: [
+          {
+            id: "historical-master",
+            kind: "master-frame",
+            metadata: { frame: 0 },
+          },
+          {
+            id: "historical-preview",
+            kind: "preview-image",
+            metadata: { frame: 0 },
+          },
+        ],
+      },
+    }),
+  );
+  await page.reload();
+  await page.getByLabel("当前项目").selectOption(scene.record.project_id);
   await expect(
-    page.getByRole("button", { name: "2. 编辑与预览", exact: true }),
-  ).toContainText("已有画面预览");
+    page.getByRole("button", { name: "代码", exact: true }),
+  ).toBeVisible();
   expect(inspections).toBe(0);
   await stage(page, "delivery");
   await expect(
@@ -812,6 +885,8 @@ test("blank WGSL scene starts without an example and opens the editor", async ({
     .fill("空白创作 " + Date.now());
   await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
   await expect(dialog).not.toBeVisible();
+  await expect(page.locator("#workflow-title")).toHaveText("剪辑");
+  await stage(page, "scene");
   const created = page.waitForResponse(
     (r) => r.url().endsWith("/create_scene") && r.request().method() === "POST",
   );
@@ -821,8 +896,8 @@ test("blank WGSL scene starts without an example and opens the editor", async ({
   const value = await response.json();
   expect(value.scene.parameters).toEqual([]);
   await expect(
-    page.getByRole("heading", { name: "空白场景", exact: true }),
-  ).toBeVisible();
+    page.getByLabel("当前作品").locator("option:checked"),
+  ).toHaveText("空白场景");
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible({
     timeout: 20000,
   });

@@ -1,5 +1,4 @@
-// Five-stage navigation includes Sound before delivery.
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -49,6 +48,7 @@ async function setup(page: Page) {
   });
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
   await expect(page.getByLabel("当前作品", { exact: true })).toContainText(
     react.scene.name,
   );
@@ -63,9 +63,9 @@ async function stage(page: Page, step: "preview" | "delivery" | "jobs") {
   await page
     .getByRole("button", {
       name: {
-        preview: "2. 编辑与预览",
-        delivery: "4. 设置交付",
-        jobs: "5. 任务与成果",
+        preview: "代码",
+        delivery: "交付",
+        jobs: "任务",
       }[step],
       exact: true,
     })
@@ -77,8 +77,8 @@ test("one library opens WGSL, Three.js and React without rewriting existing revi
 }, info) => {
   const { call, wgsl, float, react } = await setup(page);
   await expect(
-    page.getByRole("navigation", { name: "主要导航" }).getByRole("button"),
-  ).toHaveCount(2);
+    page.getByRole("navigation", { name: "创作流程" }).getByRole("button"),
+  ).toHaveCount(6);
   await expect(page.getByLabel("当前项目", { exact: true })).toHaveCount(1);
   await work(page).selectOption(`wgsl:${wgsl.record.id}`);
   await expect(wgslCode(page)).toHaveText(wgsl.scene.code, {
@@ -90,6 +90,7 @@ test("one library opens WGSL, Three.js and React without rewriting existing revi
     fullPage: true,
   });
   for (const scene of [float, react]) {
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "代码", exact: true }).click();
     await work(page).selectOption(`motion:${scene.record.id}`);
     await expect(motionCode(page)).toHaveText(scene.scene.code, {
       useInnerText: true,
@@ -131,6 +132,7 @@ test("hidden drafts and timeline survive engine, stage and MCP navigation; proje
   await expect(
     page.getByRole("button", { name: "保存作品", exact: true }),
   ).toBeEnabled();
+  await page.locator("summary").filter({hasText:"画面与时间"}).click();
   await page.locator("#motion-width").fill("640");
   await stage(page, "delivery");
   await expect(
@@ -139,7 +141,7 @@ test("hidden drafts and timeline survive engine, stage and MCP navigation; proje
   await stage(page, "jobs");
   await stage(page, "preview");
   await page.getByRole("button", { name: "MCP 接口", exact: true }).click();
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await expect(motionCode(page)).toHaveText(code, { useInnerText: true });
   await expect(page.locator("#motion-width")).toHaveValue("640");
   await work(page).selectOption(`wgsl:${wgsl.record.id}`);
@@ -194,12 +196,13 @@ test("creation uses the shared controls for every engine", async ({ page }) => {
     ["three-float-v1", "动画 TypeScript 代码"],
     ["remotion-sdr-v1", "动画 TypeScript 代码"],
   ]) {
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "作品", exact: true }).click();
     await page.getByLabel("新建类型", { exact: true }).selectOption(engine);
     await page.getByRole("button", { name: "新建作品", exact: true }).click();
     await expect(
       page.getByRole("textbox", { name: label, exact: true }),
     ).toBeVisible();
-    await expect(page.locator("#workflow-title")).toHaveText("编辑与预览");
+    await expect(page.locator("#workflow-title")).toHaveText("代码");
     await expect(work(page)).not.toHaveValue("");
   }
 });
@@ -209,6 +212,7 @@ test("unified delivery dispatches the saved source and keeps source-specific cap
 }) => {
   const { react, float, wgsl } = await setup(page);
   for (const scene of [float, react]) {
+    await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "代码", exact: true }).click();
     await work(page).selectOption(`motion:${scene.record.id}`);
     await stage(page, "delivery");
     const depth = page.getByLabel("EXR 母版精度", { exact: true });
@@ -235,6 +239,7 @@ test("unified delivery dispatches the saved source and keeps source-specific cap
     ).toBeVisible();
     await page.unroute("**/api/operations/submit_motion_render");
   }
+  await page.getByRole("navigation", { name: "创作流程" }).getByRole("button", { name: "代码", exact: true }).click();
   await work(page).selectOption(`wgsl:${wgsl.record.id}`);
   await stage(page, "delivery");
   await expect(
@@ -252,7 +257,7 @@ test("workspace accessibility and responsive editor layout", async ({
     [`motion:${react.record.id}`, "react"],
   ]) {
     await work(page).selectOption(id);
-    await expect(page.locator("#workflow-title")).toHaveText("编辑与预览");
+    await expect(page.locator("#workflow-title")).toHaveText("代码");
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       const results = await new AxeBuilder({ page })
@@ -331,7 +336,7 @@ test("successful animation submission enters the shared results stage with the f
   );
   await stage(page, "delivery");
   await page.getByRole("button", { name: "导出动画", exact: true }).click();
-  await expect(page.locator("#workflow-title")).toHaveText("任务与成果");
+  await expect(page.locator("#workflow-title")).toHaveText("任务");
   await expect(
     page.getByRole("progressbar", { name: "动画导出进度" }),
   ).toBeVisible();
@@ -530,12 +535,12 @@ test("external animation jobs refresh without navigation and recover progress an
   await expect(results).toContainText("21 个任务");
   await expect(selection).toHaveValue(job.id);
   await expect(selection).toBeFocused();
-  await expect(results.getByRole("progressbar")).toHaveAttribute(
+  await expect(results.getByRole("progressbar",{name:"动画导出进度"})).toHaveAttribute(
     "value",
     "0.5",
   );
-  await results.getByRole("button", { name: "下一页动画任务" }).click();
-  await expect(results).toContainText("2 / 2");
+  await page.getByRole("button", { name: "下一页动画任务" }).click();
+  await expect(page.locator(".header-actions")).toContainText("2 / 2");
   Object.assign(job, {
     status: "completed",
     stage: "completed",
@@ -616,15 +621,15 @@ test("late animation queue reads cannot replace a newer page", async ({
   await signal(project.id, jobs[0].id);
   try {
     await expect.poll(() => held).toBe(true);
-    await results.getByRole("button", { name: "下一页动画任务" }).click();
-    await expect(results).toContainText("2 / 2");
+    await page.getByRole("button", { name: "下一页动画任务" }).click();
+    await expect(page.locator(".header-actions")).toContainText("2 / 2");
     await expect(selection.locator("option")).toHaveCount(2);
   } finally {
     release();
   }
   await page.waitForTimeout(1800);
   await expect(results).toContainText("21 个任务");
-  await expect(results).toContainText("2 / 2");
+  await expect(page.locator(".header-actions")).toContainText("2 / 2");
   await expect(selection.locator("option").last()).toHaveAttribute(
     "value",
     "page-motion-20",

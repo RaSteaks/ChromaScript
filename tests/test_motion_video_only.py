@@ -44,7 +44,8 @@ def transport(monkeypatch):
         monkeypatch.setattr(f"chromascript.{module}.motion_identity", lambda: {"test": 1})
     monkeypatch.setattr("chromascript.motion.motion_environment", lambda: {"render_available": True})
 
-    def frames(spec, directory, indices, *, render_scale=1, time_plan: MotionTimePlan | None = None):
+    def frames(spec, directory, indices, *, render_scale=1, time_plan: MotionTimePlan | None = None, expected_gpu=None):
+        assert expected_gpu is None  # Video-only jobs restart without cached master frames.
         # Synthetic pixels model native-rate frame holds only. Retiming and temporal
         # integration are exercised through the real renderer in test_motion_timing.
         assert time_plan is not None

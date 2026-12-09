@@ -814,3 +814,51 @@ DOCUMENTS["motion"] += (
     "render_motion_frame accepts optional output for a single output-frame review. Shared HTTP/MCP/CLI "
     "operations do not save revisions or queue jobs."
 )
+
+
+DOCUMENTS["sequence"] = (
+    "Read get_project_sequence(project_id) for the saved video tracks, integer frame positions, rational fps, "
+    "current revision and referenced works. Track zero is the bottom layer. Each clip samples its source from "
+    "source_start_frame for duration_frames at the sequence rate. Splits share the same work. To author an "
+    "independent version, duplicate_work and save the replacement reference with set_project_sequence and "
+    "the revision you read. Audio uses get_project_audio/set_project_audio and seconds. "
+    "For clip feedback, send_clip_feedback targets a clip and revision in the saved sequence. Claude Code "
+    "channel sessions receive notifications/claude/channel. Other agents can call wait_for_clip_feedback "
+    "in a loop with the returned cursor or list_clip_feedback by project. Claim pending feedback with "
+    "update_clip_feedback before editing. Edit only its referenced work. Read get_scene or get_motion_scene "
+    "with the supplied work ID, preserve unrelated source and layers, and save via update_scene or "
+    "update_motion_scene with the revision you read. Resolve the feedback with the new current revision ID, "
+    "or dismiss it with an explanatory note. Leave the sequence and other works alone during feedback edits."
+)
+
+
+DOCUMENTS["python"] = (
+    "Create a trusted local python-float-v1 motion scene or start from template_id=python. "
+    "Supply a Python module defining render(t, frame, width, height) returning a finite float32 "
+    "numpy.ndarray, H x W x 3 (opaque) or H x W x 4 with straight alpha in [0,1]. RGB is scene-linear "
+    "in source_color_space. t = frame * fps.denominator / fps.numerator. Make frames deterministic "
+    "and seekable. Revision-owned .py modules, numpy and PIL imports are supported. Code executes "
+    "in the locked local python -I interpreter with a temporary cwd, minimal environment and a "
+    "30-second frame deadline. This is not an OS security sandbox. Use trusted code only. "
+    "Call render_motion_frame for a transient sRGB PNG and original ACEScg stats. "
+    "Use estimate_motion_render and submit_motion_render for EXRs/video. Python supports one worker, "
+    "spatial supersampling and integer-frame holds. For multi-track cuts see the sequence topic."
+)
+DOCUMENTS["sequence"] += (
+    " get_sequence_time_plan, estimate_sequence_render and submit_sequence_render take project_id, "
+    "expected_revision_id and optional output. Estimate and submit also accept export_directory; submit "
+    "optionally accepts idempotency_key and returns {job, video_execution}. Output uses render_scale=1, "
+    "temporal_samples=1, render_workers=1 and sequence fps. Submit freezes the work revisions and "
+    "audio timeline, combines tracks in linear ACEScg, and verifies the delivery through get_job. "
+    "HDR uses measured 203 cd/m² SDR graphics white. SDR uses the inverse configured ACES SDR view."
+)
+
+DOCUMENTS["sequence"] += (
+    " render_work_thumbnails(kind,work_id,revision_id,frames,height,canvas=null) reads 1–32 integer "
+    "source frames from a saved scene or motion_scene at height 32–180. Motion uses its own rate "
+    "and duration; WGSL canvas defaults to {width:1920,height:1080,fps:{numerator:30,denominator:1}}. "
+    "Returns {work:{kind,id},revision_id,frames:[{frame,mime_type:'image/png',data,width,height}]} "
+    "in request order. data is base64 8-bit sRGB PNG, with actual pixel dimensions. Disk cache "
+    "includes work revision, dimensions, logical clock, renderer/runtime and OCIO identity. "
+    "Float RGB uses the pinned ACES view, alpha bypasses OCIO, React retains its SDR screenshot."
+)

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 async function setup(page: Page, blind = true, picture = false) {
@@ -70,7 +70,7 @@ async function setup(page: Page, blind = true, picture = false) {
   });
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
-  await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "第一轮方向", exact: true }),
   ).toBeVisible();
@@ -98,8 +98,8 @@ test("audition feedback conflict, drafts, direction and explicit timeline applic
   await expect(page.getByLabel("喜欢什么", { exact: true })).toHaveValue(
     "保留音色，降低密度",
   );
-  await page.getByRole("button", { name: "4. 设置交付", exact: true }).click();
-  await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await expect(page.getByLabel("喜欢什么", { exact: true })).toHaveValue(
     "保留音色，降低密度",
   );
@@ -261,8 +261,8 @@ test("audition device clock survives candidate switches, keyboard and stage chan
   ).toBeVisible();
   await page.getByLabel("喜欢什么", { exact: true }).fill("1");
   await expect(b).toHaveAttribute("aria-pressed", "true");
-  await page.getByRole("button", { name: "1. 选择作品", exact: true }).click();
-  await page.getByRole("button", { name: "3. 声音", exact: true }).click();
+  await page.getByRole("button", { name: "作品", exact: true }).click();
+  await page.getByRole("button", { name: "声音", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "播放试听", exact: true }),
   ).toBeVisible();

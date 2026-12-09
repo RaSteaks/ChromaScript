@@ -44,7 +44,7 @@ def render_output_preview(spec: MotionSpec, output: MotionOutput, start: int, co
                            "width": preview.shape[1], "height": preview.shape[0], "bit_depth": 8,
                            "data": base64.b64encode(path.read_bytes()).decode()})
 
-        if spec.engine == "three-float-v1":
+        if spec.engine != "remotion-sdr-v1":
             with closing(iter_float_frames(spec, directory, indices, render_scale=output.render_scale,
                                            time_plan=plan)) as frames:
                 for frame, raw in frames:

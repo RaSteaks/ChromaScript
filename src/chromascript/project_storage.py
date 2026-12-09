@@ -112,9 +112,19 @@ def project_dirs(store: Store) -> dict[str, Path]:
         if catalog.get(pid) != relative:
             with sqlite3.connect(f'file:{directory / DATABASE}?mode=ro', uri=True) as db:
                 row = db.execute("SELECT data FROM records WHERE kind='project' AND id=?", (pid,)).fetchone()
+                feedback_seq = db.execute(
+                    "SELECT max(json_extract(data,'$.seq')) FROM records WHERE kind='clip_feedback'"
+                ).fetchone()[0]
                 if not row:
                     raise ChromaError('project_identity', '项目说明与项目数据库身份不一致。')
             with sqlite3.connect(store.path) as db:
+                # A restored portable folder may carry a cursor from another workspace.
+                # Reserve through its high-water mark before publishing its registration.
+                if feedback_seq is not None:
+                    db.execute(
+                        "INSERT INTO clip_feedback_clock VALUES (1,?) ON CONFLICT(id) DO UPDATE "
+                        "SET seq=max(seq,excluded.seq)", (feedback_seq,),
+                    )
                 db.execute('INSERT INTO project_catalog VALUES (?,?) ON CONFLICT(id) DO UPDATE SET directory=excluded.directory', (pid, relative))
     return found
 
@@ -145,7 +155,8 @@ def update_project_record(store: Store, project_id: str, change: Callable[[dict[
     """Move first, then commit metadata; a rejected update restores the original folder."""
     directory = store.project_directory(project_id)
     with sqlite3.connect(directory / DATABASE) as db:
-        rows = [json.loads(row[0]) for row in db.execute('SELECT data FROM records')]
+        # Pending feedback is portable authoring data and owns no running process.
+        rows = [json.loads(row[0]) for row in db.execute("SELECT data FROM records WHERE kind!='clip_feedback'")]
     if any(v.get('status') in ('queued', 'running', 'pending') for v in rows):
         raise ChromaError('project_busy', '项目有任务正在进行，不能移动目录。')
     project = store.get('project', project_id)
@@ -286,6 +297,8 @@ def write_views(directory: Path) -> dict[str, Any]:
             spec = revision['scene']
             base = '作品/' + label(record['name'], identity)
             extension = 'wgsl' if kind == 'scene' else 'tsx'
+            if spec.get("engine") == "python-float-v1":
+                extension = "py"
             view(base + '/source.' + extension, spec['code'])
             view(base + '/配置.json', encode({'scene_id': identity, 'revision_id': record['revision_id'], 'kind': kind, 'spec': spec}))
             for name, content in spec.get('files', {}).items():
@@ -293,6 +306,8 @@ def write_views(directory: Path) -> dict[str, Any]:
             for name, content in spec.get('assets', {}).items():
                 view(base + '/资源/' + name + '.gltf', content)
             works.append(f"- {record['name']}（{identity[:8]}）")
+        if ('sequence', project['id']) in rows:
+            view('时间线/序列.json', encode(rows['sequence', project['id']]))
         if ('audio_timeline', project['id']) in rows:
             view('音频/时间线.json', encode(rows['audio_timeline', project['id']]))
         if ('subtitle_timeline', project['id']) in rows:
@@ -325,7 +340,7 @@ def after_commit(store: Store, pid: str, changes: list[tuple[str, str]]) -> None
                     output = Path(job.get('export_path') or '/')
                     if output.is_relative_to(directory):
                         db.execute('INSERT INTO delivery_routes VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET target=excluded.target', (identity, str(output.relative_to(directory))))
-        if any(k in ('project', 'scene', 'motion_scene', 'audio_timeline', 'subtitle_timeline', 'audition_round', 'audio_asset') for k, i in changes):
+        if any(k in ('project', 'scene', 'motion_scene', 'audio_timeline', 'sequence', 'subtitle_timeline', 'audition_round', 'audio_asset') for k, i in changes):
             write_views(store.project_directory(pid))
     except Exception:
         # The project transaction already committed. A stale derived index/view
@@ -377,7 +392,7 @@ def classify(rows: list[tuple[str, str, str]], root: Path) -> dict[tuple[str, st
     owners = {}
     for key, value in values.items():
         kind, identity = key
-        pid = identity if kind in ('project', 'pipeline', 'audio_timeline') and identity in projects else value.get('project_id')
+        pid = identity if kind in ('project', 'pipeline', 'audio_timeline', 'sequence') and identity in projects else value.get('project_id')
         if pid in projects:
             owners[key] = pid
     # Resolve legacy records that predate explicit project ownership.
@@ -450,7 +465,7 @@ def _migrate(store: Store) -> dict[str, Any]:
         requests = db.execute('SELECT * FROM requests').fetchall()
         notifications = db.execute('SELECT * FROM job_notifications').fetchall()
     values = {(k, i): json.loads(d) for k, i, d in rows}
-    if any(v.get('status') in ('queued', 'running', 'pending') for v in values.values()):
+    if any(v.get('status') in ('queued', 'running', 'pending') for (kind, _), v in values.items() if kind != 'clip_feedback'):
         raise ChromaError('migration_busy', '仍有任务或生成请求进行中，请结束后迁移。')
     os.chmod(backup / 'state.sqlite3', 0o600)
     owners = classify(rows, store.root)
@@ -615,7 +630,7 @@ class ProjectStorageOperations:
             raise ChromaError('project_export', '请输入不存在的绝对备份目录，且不能位于原项目内。')
         target = export_directory(str(target))
         records = store.project_records(project_id)
-        if any(json.loads(raw).get('status') in ('queued', 'running', 'pending') for k, i, raw in records):
+        if any(json.loads(raw).get('status') in ('queued', 'running', 'pending') for k, i, raw in records if k != 'clip_feedback'):
             raise ChromaError('project_busy', '项目仍有任务进行中，请稍后备份。')
         stage = target.with_name('.' + target.name + '-' + uuid4().hex)
         stage.mkdir(parents=True)

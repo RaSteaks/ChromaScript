@@ -34,7 +34,7 @@ def video_bitrate(settings: MotionRenderSettings, quality: str) -> int:
     return max(8000, math.ceil(settings.width * settings.height * rate * density / 1000))
 
 
-def resolve_video_execution(engine: MotionEngine, output: MotionOutput,
+def resolve_video_execution(engine: MotionEngine | Literal["sequence-v1"], output: MotionOutput,
                             settings: MotionRenderSettings,
                             root: Path | None = None) -> VideoExecution | None:
     if output.video == "none":

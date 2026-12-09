@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 // All viewers share one stable media tree, including the audio device clock.
@@ -76,7 +76,7 @@ for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
         )
         .toEqual([1280, 720]);
     } else {
-      await page.getByRole("button", { name: "工作区", exact: true }).click();
+      await page.getByRole("button", { name: "代码", exact: true }).click();
       await page
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);

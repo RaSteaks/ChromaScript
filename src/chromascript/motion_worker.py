@@ -23,7 +23,7 @@ from .errors import ChromaError
 from .exports import DESTINATION_LAYOUT, RenderBundle, bundle_name, motion_bundle, publish_bundle
 from .frame_manifest import FrameManifest
 from .images import file_hash, read_image, resize_srgb, write_image
-from .models import Artifact
+from .models import Artifact, MotionRenderSettings
 from .motion import (
     MotionOutput,
     MotionSpec,
@@ -139,14 +139,26 @@ def run_motion(root: Path, job_id: str) -> None:
             raise ChromaError("runtime_changed", "动画运行环境已改变，请重新提交任务。")
         if snapshot["color_configuration"] != color_info():
             raise ChromaError("config_changed", "OCIO 配置已改变，请重新提交。")
-        spec = MotionSpec.model_validate(snapshot["scene"])
+        sequence = snapshot["engine"] == "sequence-v1"
+        spec = None if sequence else MotionSpec.model_validate(snapshot["scene"])
+        source_settings = spec.settings() if spec else MotionRenderSettings.model_validate(snapshot["settings"])
+        source_space = spec.source_color_space if spec else "ACEScg"
+        source_digest = spec.source_digest() if spec else hashlib.sha256(canonical({
+            "sequence": snapshot["sequence"], "works": snapshot["works"],
+        }).encode()).hexdigest()
         # Recovery may trust only the frozen destination, never a mutated job pointer.
-        destination = Path(snapshot["export_directory"]) / bundle_name(spec.name, job_id)
+        destination = Path(snapshot["export_directory"]) / bundle_name(snapshot["scene"]["name"], job_id)
         if str(destination) != job.get("export_path"):
             raise ChromaError("snapshot_corrupt", "动画导出位置与冻结快照不一致。")
-        output = resolve_motion_output(spec.engine, MotionOutput.model_validate(snapshot["output"]))
-        time_plan = motion_time_plan(spec.settings(), output)
-        settings = time_plan.settings(spec.settings())
+        output = MotionOutput.model_validate(snapshot["output"])
+        if spec is not None:
+            output = resolve_motion_output(spec.engine, output)
+        else:
+            from .sequence_render import sequence_output
+
+            output = sequence_output(source_settings, output)
+        time_plan = motion_time_plan(source_settings, output)
+        settings = time_plan.settings(source_settings)
         if snapshot.get("time_plan", time_plan.model_dump()) != time_plan.model_dump():
             raise ChromaError("snapshot_corrupt", "输出时间采样计划与冻结快照不一致。")
         video_plan = VideoExecution.model_validate(snapshot["video_execution"]) if snapshot.get("video_execution") else None
@@ -172,13 +184,15 @@ def run_motion(root: Path, job_id: str) -> None:
             # Historical snapshots retain their original workspace/copy layout.
             directory.mkdir(parents=True, exist_ok=True)
         # Export revision-owned chapters and models; no source filesystem is needed to replay.
-        sources = write_sources(directory, spec.engine, spec.code, spec.files, spec.assets)
-        # Every retained graph is exported with its original linear-space declaration
-        # in animation.json; relative module paths remain portable within each layer.
-        for index, layer in enumerate(spec.preserved_layers):
-            sources += write_sources(directory / "preserved-layers" / str(index), spec.engine, layer.code, layer.files, layer.assets)
-        description = directory / "animation.json"
-        description.write_text(json.dumps(spec.model_dump(), ensure_ascii=False, indent=2))
+        sources = []
+        if spec is not None:
+            sources = write_sources(directory, spec.engine, spec.code, spec.files, spec.assets)
+            for index, layer in enumerate(spec.preserved_layers):
+                sources += write_sources(directory / "preserved-layers" / str(index), spec.engine,
+                                         layer.code, layer.files, layer.assets)
+        description = directory / ("timeline.json" if sequence else "animation.json")
+        description.write_text(json.dumps(snapshot["sequence"] if sequence else snapshot["scene"],
+                                          ensure_ascii=False, indent=2))
         audio_path = directory / "audio.wav"
         audio_info = mix_audio(store, snapshot.get("audio"), settings, audio_path)
         if audio_info is not None:
@@ -206,11 +220,21 @@ def run_motion(root: Path, job_id: str) -> None:
         masters = directory / "masters"
         manifest_file = masters / "sequence.json"
 
+        def serial_frames(indices: list[int], expected: dict[str, Any] | None = None) -> Generator[tuple[int, Path], None, None]:
+            if spec is None:
+                from .sequence_render import iter_sequence_frames
+
+                yield from iter_sequence_frames(snapshot, work, indices, expected)
+            else:
+                yield from iter_float_frames(spec, work, indices, expected_gpu=expected,
+                                             render_scale=output.render_scale, time_plan=time_plan)
+
         def parallel_pixels(frame_indices: list[int], master_directory: Path | None = None,
                             missing_indices: list[int] | None = None,
                             expected: dict[str, Any] | None = None) -> Generator[np.ndarray | VideoFrame, None, None]:
             from .motion_parallel import iter_parallel_frames
 
+            assert spec is not None
             with closing(iter_parallel_frames(
                 spec, output, work, frame_indices, config_hash=snapshot["color_configuration"]["sha256"],
                 masters=master_directory, missing=missing_indices, expected_gpu=expected, bundle=bundle,
@@ -242,6 +266,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 "settings": settings.model_dump(),
                 "color_configuration": snapshot["color_configuration"],
                 "preset": master_preset.model_dump(),
+                **({"snapshot_sha256": job["snapshot_hash"]} if sequence else {}),
             })
             entries = manifest.frames
             # Each cached master is tied to the frozen source/runtime/configuration.
@@ -263,7 +288,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 # covers interruption after the last frame but before browser shutdown.
                 if not (work / "gpu-verified.json").exists():
                     atomic_json(work / "gpu-verified.json", json.loads((work / "gpu.json").read_text()))
-                prepared = prepare_float_frame(index, raw, spec, output,
+                prepared = prepare_float_frame(index, raw, spec or settings, output,
                     snapshot["color_configuration"]["sha256"], masters / f"{index:08d}.exr")
                 for stage, seconds in prepared.seconds.items():
                     stage_seconds[stage] += seconds
@@ -305,9 +330,7 @@ def run_motion(root: Path, job_id: str) -> None:
                             yield render_output(read_image(path)[0], video_preset.color.output, False)
                         return
                     missing = set(todo)
-                    with closing(iter_float_frames(
-                        spec, work, todo, expected_gpu=expected_gpu, render_scale=output.render_scale, time_plan=time_plan,
-                    )) as frames:
+                    with closing(serial_frames(todo, expected_gpu)) as frames:
                         for index, path in enumerate(paths):
                             if index in missing:
                                 frame, raw = next(frames)
@@ -329,7 +352,13 @@ def run_motion(root: Path, job_id: str) -> None:
                                   lambda count: progress("encoding", 0.95 * count / settings.frames, count),
                                   audio_path=audio_path if audio_info is not None else None, speed=encode_speed)
             elif todo or expected_gpu is None:
-                gpu = render_float_frames(spec, work, todo, accept_frame, expected_gpu=expected_gpu, render_scale=output.render_scale, time_plan=time_plan)
+                if spec is None:
+                    with closing(serial_frames(todo, expected_gpu)) as composite_frames:
+                        for index, raw in composite_frames:
+                            accept_frame(index, raw)
+                    gpu = json.loads((work / "gpu.json").read_text())
+                else:
+                    gpu = render_float_frames(spec, work, todo, accept_frame, expected_gpu=expected_gpu, render_scale=output.render_scale, time_plan=time_plan)
                 atomic_json(work / "gpu-verified.json", gpu)
             else:
                 gpu = expected_gpu
@@ -377,8 +406,8 @@ def run_motion(root: Path, job_id: str) -> None:
             "scene_linear_master": master_depth is not None,
             "delivery_mode": "video-only" if master_depth is None else "exr-master",
             "source_precision": "RGBA32F scene/processing; packed video readback" if gpu_video else "RGBA32F GPU readback",
-            "source_color_space": spec.source_color_space,
-            "preserved_layer_spaces": [layer.source_color_space for layer in spec.preserved_layers],
+            "source_color_space": source_space,
+            "preserved_layer_spaces": [layer.source_color_space for layer in spec.preserved_layers] if spec else [],
             "linear_processing": "source, spatial/temporal sampling, layer compositing and master conversion; display rendering only at preview/video exits",
             "master_bit_depth": output.master_bit_depth,
             "verified_frame_rate": f"{settings.fps.numerator}/{settings.fps.denominator}",
@@ -391,6 +420,13 @@ def run_motion(root: Path, job_id: str) -> None:
             "render_workers": output.render_workers,
             "video_execution": video_plan.model_dump() if video_plan is not None else None,
         }
+        if sequence:
+            verification.update(source_precision="linear ACEScg float32 composite; SDR inserts retain screenshot precision",
+                                sdr_mapping=snapshot["sdr_mapping"], sequence_revision_id=snapshot["revision_id"],
+                                audio_revision_id=snapshot["audio_revision_id"],
+                                work_revisions={key: value["revision_id"] for key, value in snapshot["works"].items()})
+        elif spec and spec.engine == "python-float-v1":
+            verification["source_precision"] = "validated float32 ndarray"
         declaration_path = None
         if video_preset is not None:
             assert video is not None and encoded_video is not None
@@ -404,7 +440,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 if gpu_video:
                     from .motion_video_render import iter_video_frames
 
-                    assert video_plan is not None and video_plan.pixel_format is not None
+                    assert spec is not None and video_plan is not None and video_plan.pixel_format is not None
                     with closing(iter_video_frames(
                         spec, work, list(range(settings.frames)), preset.color.output,
                         render_scale=output.render_scale, time_plan=time_plan, thumbnail=thumbnail,
@@ -421,9 +457,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 # One float frame is consumed by the encoder before requesting the
                 # next. No EXR, whole-sequence cache, or second GPU render is involved.
                 # Interrupted video retries start at frame zero: no reusable EXRs exist.
-                with closing(iter_float_frames(
-                    spec, work, list(range(settings.frames)), render_scale=output.render_scale, time_plan=time_plan
-                )) as frames:
+                with closing(serial_frames(list(range(settings.frames)))) as frames:
                     for index, raw in frames:
                         if bundle is not None:
                             bundle.check_volume()
@@ -432,7 +466,7 @@ def run_motion(root: Path, job_id: str) -> None:
                         # removed before the next one; do not reserve it twice.
                         if shutil.disk_usage(work).free <= 0:
                             raise ChromaError("disk_space", "导出盘剩余空间不足，已停止仅视频渲染。请释放空间后重新执行。")
-                        pixels = decode_float_frame(raw.read_bytes(), spec.width, spec.height, output.render_scale, spec.source_color_space)
+                        pixels = decode_float_frame(raw.read_bytes(), settings.width, settings.height, output.render_scale, source_space)
                         if index == 0:
                             write_image(thumbnail, resize_srgb(transform(pixels, "sRGB"), 1280), space="sRGB", depth=8,
                                         disk_reserve_bytes=0)  # No hidden animation reserve.
@@ -469,7 +503,7 @@ def run_motion(root: Path, job_id: str) -> None:
                     "primaries": "AP1", "white_point": "D60", "transfer": "ACEScct",
                     "matrix": "BT.709", "data_range": "limited", "alpha": False,
                     "display_transform_applied": False, "transport": "p416le",
-                    "verified_precision_bits": 12, "source_sha256": spec.source_digest(),
+                    "verified_precision_bits": 12, "source_sha256": source_digest,
                     "config": snapshot["color_configuration"],
                     "resolve": {"input": "ACEScct", "data_levels": "Video", "import_verified": False},
                     "standard_aces_archive": False,
@@ -492,12 +526,12 @@ def run_motion(root: Path, job_id: str) -> None:
         report.write_text(
             json.dumps(
                 {
-                    "engine": "three-float-v1",
+                    "engine": snapshot["engine"],
                     "verification": verification,
                     "gpu": gpu,
                     "probe": info,
                     "audio": audio_info,
-                    "source_sha256": spec.source_digest(),
+                    "source_sha256": source_digest,
                     "video_sha256": file_hash(video) if video else None,
                     "fps": settings.fps.model_dump(),
                     "color_configuration": snapshot["color_configuration"],
@@ -509,7 +543,7 @@ def run_motion(root: Path, job_id: str) -> None:
                         "transport_stages_overlap": True,
                     },
                     "notes": [
-                        f"RGBA32F {spec.source_color_space} readback converted to ACEScg using pinned OCIO; Alpha bypasses the transform",
+                        f"RGBA32F {source_space} transport converted to ACEScg using pinned OCIO; Alpha bypasses the transform",
                         "No EXR masters written; float frames stream directly to the video encoder" if master_depth is None else "EXR masters contain no display transform; sRGB previews use the ACES SDR view",
                         "PQ/HLG use one ACES 1000-nit output rendering; no invented mastering metadata",
                         "Alpha bypasses OCIO; video flattens on black in scene-linear ACEScg",

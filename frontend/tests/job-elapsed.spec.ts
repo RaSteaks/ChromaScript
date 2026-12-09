@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { fileURLToPath } from "node:url";
 
@@ -77,13 +77,13 @@ for (const engine of ["motion", "wgsl"] as const) {
       }),
     );
     await page.goto("/");
-    await page.getByRole("button", { name: "工作区", exact: true }).click();
+    await page.getByRole("button", { name: "代码", exact: true }).click();
     await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
     await page
       .getByLabel("当前作品", { exact: true })
       .selectOption(`${engine === "motion" ? "motion" : "wgsl"}:${sceneId}`);
     const openJobs = () =>
-      page.getByRole("button", { name: "5. 任务与成果", exact: true }).click();
+      page.getByRole("button", { name: "任务", exact: true }).click();
     await openJobs();
     if (engine === "motion")
       await page
@@ -106,6 +106,7 @@ for (const engine of ["motion", "wgsl"] as const) {
       await page
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);
+      await page.getByRole("button",{name:"代码",exact:true}).click();
       await page
         .getByLabel("当前作品", { exact: true })
         .selectOption(`${engine === "motion" ? "motion" : "wgsl"}:${sceneId}`);

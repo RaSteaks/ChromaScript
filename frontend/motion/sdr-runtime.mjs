@@ -161,6 +161,8 @@ async function main() {
     imageSequencePattern: "frame-[frame].png",
     concurrency: 1,
     // Single-frame model previews retain the source duration and frame time.
+    // Sparse source-frame thumbnails share one browser and one composition.
+    frames: request.time_plan ? undefined : request.frame_indices,
     frameRange:
       request.frame === undefined ? undefined : [request.frame, request.frame],
     scale: request.scale ?? 1,
@@ -184,6 +186,18 @@ async function main() {
       logLevel: "error",
     });
     try {
+      if (request.sequence_identity) {
+        // Record the browser and actual graphics backend used for this batch.
+        // Exclude process IDs, command lines and paths, which vary on each launch.
+        const [{ value: version }, { value: system }] = await Promise.all([
+          browser.connection.send("Browser.getVersion"),
+          browser.connection.send("SystemInfo.getInfo"),
+        ]);
+        writeFileSync(join(request.directory, "renderer.json"), JSON.stringify({
+          product: version.product, revision: version.revision,
+          devices: system.gpu.devices, renderer: system.gpu.auxAttributes?.glRenderer,
+        }));
+      }
       await renderSampledFrames(
         renderFrames,
         { ...options, puppeteerInstance: browser },

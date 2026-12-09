@@ -248,7 +248,8 @@ export type MotionSpec = {
   files?: Record<string, string>;
   // Frozen glTF documents must survive editor saves and draft recovery unchanged.
   assets?: Record<string, string>;
-  engine: "three-float-v1" | "remotion-sdr-v1";
+  // python-float-v1: numpy render(t, frame, width, height) run by the local daemon.
+  engine: "three-float-v1" | "remotion-sdr-v1" | "python-float-v1";
   schema_version?: number;
   name: string;
   code: string;

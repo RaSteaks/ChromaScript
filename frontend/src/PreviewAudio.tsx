@@ -46,6 +46,7 @@ export function PreviewAudio({
   duration,
   frameDuration,
   clockKey,
+  compact = false,
   ref,
 }: {
   projectId: string;
@@ -55,6 +56,7 @@ export function PreviewAudio({
   duration: number;
   frameDuration: number;
   clockKey: string;
+  compact?: boolean;
   ref: Ref<PreviewAudioHandle>;
 }) {
   const [track, setTrack] = useState<Track | null>(null);
@@ -318,7 +320,10 @@ export function PreviewAudio({
   }, []);
 
   return (
-    <div className="preview-audio" aria-label="预览音频">
+    <div
+      className={"preview-audio" + (compact ? " compact" : "")}
+      aria-label="预览音频"
+    >
       {(current?.timeline.clips ?? []).map((clip, index) => (
         <PreviewClip
           key={`${projectId}:${current!.revision_id}:${index}`}
@@ -339,7 +344,7 @@ export function PreviewAudio({
             ) : (
               <Volume2 size={16} aria-hidden="true" />
             )}
-            预览音量
+            <span className={compact ? "sr-only" : undefined}>预览音量</span>
           </label>
           <input
             id={volumeId}
@@ -359,7 +364,7 @@ export function PreviewAudio({
             {volume}%
           </span>
         </div>
-        {!current?.timeline.clips.length && (
+        {!compact && !current?.timeline.clips.length && (
           <span className="technical-note" aria-live="polite">
             {!current
               ? error

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./thumbnail-fixture.ts";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
@@ -99,7 +99,7 @@ test("SDR loads frozen glTF before ready and editor saves retain the asset", asy
     path: fileURLToPath(new URL("../../tests/fixtures/motion-assets/triangle.gltf", import.meta.url)),
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page.getByLabel("当前作品", { exact: true }).selectOption(`motion:${imported.record.id}`);
   const picture = page.frameLocator("iframe[title='动画画面']");

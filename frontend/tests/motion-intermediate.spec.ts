@@ -1,5 +1,5 @@
 import { openDelivery, openPreview } from "./workspace-navigation";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
 test("ACEScct intermediate sampling, stale drafts and submission; accessibility", async ({
@@ -24,7 +24,7 @@ test("ACEScct intermediate sampling, stale drafts and submission; accessibility"
     spec: { ...blank.scene, width: 64, height: 32, frames: 24 },
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "工作区", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
     .getByLabel("当前作品", { exact: true })

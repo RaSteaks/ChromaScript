@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Graphite Console</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{width:1440px;height:900px;overflow:hidden;background:#16181B;color:#D7DBE0;font:12px/1.4 "PingFang SC",system-ui,sans-serif}
+.mono{font-family:"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
+.sc{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#7D848C}
+header{height:34px;display:flex;align-items:center;gap:0;border-bottom:1px solid #2A2E33}
+header b{padding:0 14px;border-right:1px solid #2A2E33;line-height:34px}
+header span{padding:0 14px;line-height:34px;border-right:1px solid #2A2E33;color:#7D848C}
+header span.on{color:#D7DBE0;background:#1D2024;box-shadow:inset 0 -2px #7FB4C9}
+header .r{margin-left:auto;border:0;border-left:1px solid #2A2E33;color:#9BA3AB}
+.main{display:grid;grid-template-columns:230px 1fr 330px;height:560px;border-bottom:1px solid #2A2E33}
+.p{border-right:1px solid #2A2E33;display:flex;flex-direction:column}.p:last-child{border-right:0;border-left:1px solid #2A2E33}
+.ph{height:28px;padding:0 10px;display:flex;align-items:center;border-bottom:1px solid #2A2E33}
+.li{padding:6px 10px;display:flex;justify-content:space-between;border-bottom:1px solid #1F2226}.li.on{background:#1D2024;color:#FFF}
+.mon{display:flex;flex-direction:column}
+.pic{flex:1;margin:10px;background:linear-gradient(90deg,#0d0d0d,#ff2e8a 45%,#ff63b0 60%,#2a1a9a 88%,#0a2fd0)}
+.bar{height:36px;border-top:1px solid #2A2E33;display:flex;align-items:center;justify-content:space-between;padding:0 12px}
+.tc{color:#7FB4C9;font-size:15px}
+.body{padding:10px;display:flex;flex-direction:column;gap:8px}
+.kv{display:grid;grid-template-columns:64px 1fr;row-gap:5px}
+.ta{border:1px solid #2A2E33;background:#121417;height:72px;padding:8px;color:#9BA3AB}
+.pri{align-self:flex-start;background:#7FB4C9;color:#101214;padding:5px 12px;font-weight:600}
+.danger{margin-top:auto;align-self:flex-start;border:1px solid #3A3F45;color:#9BA3AB;padding:5px 12px}
+.tl{height:306px;position:relative}
+.ru{height:24px;margin-left:64px;display:flex;border-bottom:1px solid #2A2E33}.ru span{flex:1;border-left:1px solid #2A2E33;padding:5px;color:#7D848C;font-size:10px}
+.ln{display:flex;height:50px;border-bottom:1px solid #1F2226}.ln .h{width:64px;border-right:1px solid #2A2E33;padding:16px 10px;color:#7D848C}
+.tr{flex:1;position:relative}.c{position:absolute;top:5px;bottom:5px;background:#24282D;border:1px solid #343940;padding:5px 8px}
+.c.sel{border-color:#7FB4C9}.c small{display:block;color:#7D848C;font-size:10px}
+.phd{position:absolute;left:510px;top:0;bottom:0;width:1px;background:#7FB4C9}
+</style></head><body>
+<header><b>ChromaScript</b><span>媒体</span><span class="on">剪辑</span><span>代码</span><span>声音</span><span>交付</span><span>任务</span><span class="r mono">agent: claude-code ● online</span></header>
+<div class="main">
+<section class="p"><div class="ph sc">Media Pool</div>
+<div class="li"><span>广色域渐变</span><span class="mono sc">wgsl</span></div><div class="li on"><span>Python 光带</span><span class="mono sc">py</span></div><div class="li"><span>HDR 光能渐变</span><span class="mono sc">three</span></div><div class="li"><span>React 片头</span><span class="mono sc">sdr</span></div><div class="li"><span>节拍.wav</span><span class="mono sc">6.0s</span></div></section>
+<section class="p mon"><div class="ph sc">Program · sRGB display copy</div><div class="pic"></div>
+<div class="bar"><span class="mono tc">00:00:03:12</span><span class="sc">◀◀ ◀ ▶ ▶▶</span><span class="mono sc">src 42 · 30/1</span></div></section>
+<section class="p"><div class="ph sc">Inspector</div><div class="body">
+<div class="kv"><span class="sc">work</span><span>Python 光带</span><span class="sc">rev</span><span class="mono">a29dd6</span><span class="sc">in</span><span class="mono">00:00:02:00</span><span class="sc">dur</span><span class="mono">60f</span></div>
+<span class="sc">Feedback → Agent</span><div class="ta">让光带在 2 秒后加速……</div><span class="pri">发送</span>
+<span class="mono" style="color:#9BA3AB">#17 claimed · 光带更窄，结尾淡出</span>
+<span class="danger">移除片段</span></div></section></div>
+<section class="tl"><div class="ru"><span>00:00</span><span>00:01</span><span>00:02</span><span>00:03</span><span>00:04</span><span>00:05</span><span>00:06</span><span>00:07</span></div>
+<div class="ln"><div class="h mono">V2</div><div class="tr"><div class="c" style="left:640px;width:200px">叠加标题<small>wgsl</small></div></div></div>
+<div class="ln"><div class="h mono">V1</div><div class="tr"><div class="c" style="left:0;width:290px">广色域渐变<small>wgsl</small></div><div class="c sel" style="left:292px;width:330px">Python 光带<small>py · claimed</small></div><div class="c" style="left:624px;width:300px">HDR 光能渐变<small>three</small></div></div></div>
+<div class="ln"><div class="h mono">A1</div><div class="tr"><div class="c" style="left:145px;width:720px">节拍<small>0 dB</small></div></div></div>
+<div class="phd"></div></section>
+</body></html>

@@ -1,5 +1,4 @@
-// Five-stage navigation includes Sound before delivery.
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import { mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -29,12 +28,12 @@ async function setup(page: Page) {
   await page.goto("/");
   await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
   await page.getByLabel("宽度", { exact: true }).fill("64");
   await page.getByLabel("高度", { exact: true }).fill("36");
   await page.getByLabel("总帧数", { exact: true }).fill("2");
-  await page.getByRole("button", { name: "4. 设置交付", exact: true }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
   return { call, caps, scene, project };
 }
 
@@ -49,7 +48,7 @@ test("delivery destination validates paths, preserves drafts and exports a compl
   await submit.click();
   await expect(directory).toHaveAttribute("aria-invalid", "true");
   await expect(directory).toBeFocused();
-  await expect(page.locator("#workflow-title")).toHaveText("设置交付");
+  await expect(page.locator("#workflow-title")).toHaveText("交付");
   await directory.fill("relative/export");
   await submit.click();
   await expect(page.locator("#delivery-directory-help")).toContainText("绝对");
@@ -83,9 +82,9 @@ test("delivery destination validates paths, preserves drafts and exports a compl
   await expect(directory).toHaveValue(parent);
   await expect(page.getByRole("alert")).not.toBeVisible();
   await page
-    .getByRole("button", { name: "2. 编辑与预览", exact: true })
+    .getByRole("button", { name: "代码", exact: true })
     .click();
-  await page.getByRole("button", { name: "4. 设置交付", exact: true }).click();
+  await page.getByRole("button", { name: "交付", exact: true }).click();
   await expect(directory).toHaveValue(parent);
   mkdirSync("../reports", { recursive: true });
   await page.screenshot({
@@ -111,7 +110,7 @@ test("delivery destination validates paths, preserves drafts and exports a compl
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(directory).toHaveValue(parent);
   await submit.click();
-  await expect(page.locator("#workflow-title")).toHaveText("任务与成果");
+  await expect(page.locator("#workflow-title")).toHaveText("任务");
   expect(keys).toHaveLength(2);
   expect(keys[1]).toBe(keys[0]);
   const result = page
