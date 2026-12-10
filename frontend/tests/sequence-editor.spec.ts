@@ -492,3 +492,183 @@ test("visible filmstrip decodes source tiles and collapses below one tile", asyn
   await expect(clip.locator(".work-thumbnails")).toHaveCount(0);
   await expect(clip.locator(".clip-title")).toHaveText(wgsl.scene.name);
 });
+
+test("reopened cut saves cleanly and guards only unsaved edits", async ({
+  page,
+}) => {
+  const { call, project, wgsl } = await setup(page);
+  await call("set_project_sequence", {
+    project_id: project.id,
+    expected_revision_id: "0",
+    sequence: {
+      width: 1920,
+      height: 1080,
+      tracks: [
+        {
+          clips: [
+            {
+              id: "shot",
+              work: { kind: "scene", id: wgsl.record.id },
+              start_frame: 0,
+              source_start_frame: 41,
+              duration_frames: 20,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const rendered = page.waitForRequest(
+    (req) =>
+      req.url().endsWith("/render_live_preview") &&
+      req.postDataJSON()?.request.frame === 41,
+  );
+  await page.reload();
+  await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  await page.getByRole("button", { name: "剪辑", exact: true }).click();
+  expect((await rendered).postDataJSON().request).toMatchObject({
+    width: 1920,
+    height: 1080,
+  });
+  await page.locator(".timeline-clip.engine-wgsl").click();
+  await page.getByLabel("片段名称").fill("Renamed");
+  await page.getByLabel("片段名称").press("Enter");
+  const warns = () =>
+    page.evaluate(
+      () =>
+        !window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+    );
+  await expect.poll(warns).toBe(true);
+  await page.getByRole("button", { name: "保存序列", exact: true }).click();
+  await expect(page.locator(".sequence-toolbar .save-state")).toContainText(
+    "已保存",
+  );
+  await expect.poll(warns).toBe(false);
+  await page.getByRole("button", { name: "交付整片" }).click();
+  await expect(
+    page.getByRole("button", { name: "提交整片交付" }),
+  ).toBeEnabled();
+});
+
+test("draft soundtrack previews new assets and survives pool refresh", async ({
+  page,
+}) => {
+  const { call, project } = await setup(page);
+  const createTone = (name: string) =>
+    call<{ asset: { id: string } }>("create_audio", {
+      project_id: project.id,
+      name,
+      spec: {
+        duration_seconds: 5,
+        events: [{ waveform: "sine", frequency_hz: 220, duration_seconds: 5 }],
+      },
+    });
+  await page.getByRole("button", { name: "声音", exact: true }).click();
+  const { asset } = await createTone("Draft tone");
+  await page.getByRole("button", { name: "剪辑", exact: true }).click();
+  await pool(page)
+    .getByRole("option", { name: /Draft tone/ })
+    .click();
+  await page.keyboard.press(".");
+  const media = page.locator(".sequence-editor .preview-audio audio");
+  await expect(media).toHaveAttribute("src", "/api/artifacts/" + asset.id);
+  expect(
+    (
+      await call<{ timeline: { clips: unknown[] } }>("get_project_audio", {
+        project_id: project.id,
+      })
+    ).timeline.clips,
+  ).toHaveLength(0);
+  await expect.poll(() => media.evaluate((a: HTMLAudioElement) => a.readyState)).toBeGreaterThan(1);
+  await page.getByRole("button", { name: "播放（空格）", exact: true }).click();
+  await expect.poll(() => media.evaluate((a: HTMLAudioElement) => a.currentTime)).toBeGreaterThan(0.1);
+  await page.getByRole("button", { name: "暂停（空格）", exact: true }).click();
+  await createTone("Second tone");
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await expect(
+    pool(page).getByRole("option", { name: /Second tone/ }),
+  ).toBeVisible();
+  await expect(media).toHaveCount(1);
+  await page
+    .locator(".timeline-clip")
+    .filter({ hasText: "Draft tone" })
+    .click();
+  await page.keyboard.press("Backspace");
+  await expect(media).toHaveCount(0);
+});
+
+test("Python uses sequence frame and canvas, and exports without a browser renderer", async ({
+  page,
+}) => {
+  await page.route(
+    "**/api/operations/get_motion_capabilities",
+    async (route) => {
+      const caps = await (await route.fetch()).json();
+      await route.fulfill({
+        json: { ...caps, render_available: false, browser: null },
+      });
+    },
+  );
+  const { call, project } = await setup(page);
+  const work = await call<MotionReply>("create_motion_scene", {
+    project_id: project.id,
+    spec: {
+      engine: "python-float-v1",
+      name: "frame witness",
+      frames: 12,
+      width: 64,
+      height: 32,
+      fps: { numerator: 24, denominator: 1 },
+      source_color_space: "ACEScg",
+      code: "import numpy as np\n\ndef render(t, frame, width, height):\n    return np.full((height,width,3), frame, dtype=np.float32)",
+    },
+  });
+  await call("set_project_sequence", {
+    project_id: project.id,
+    expected_revision_id: "0",
+    sequence: {
+      width: 32,
+      height: 16,
+      fps: { numerator: 30, denominator: 1 },
+      tracks: [
+        {
+          clips: [
+            {
+              id: "cut",
+              work: { kind: "motion_scene", id: work.record.id },
+              start_frame: 0,
+              source_start_frame: 30,
+              duration_frames: 2,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const frame = page.waitForResponse(
+    (res) =>
+      res.url().endsWith("/render_motion_frame") &&
+      res.request().postDataJSON().spec.name === "frame witness" &&
+      res.request().postDataJSON().spec.width === 32,
+  );
+  const rendered = await frame;
+  expect(rendered.request().postDataJSON()).toMatchObject({
+    spec: {
+      width: 32,
+      height: 16,
+      frames: 32,
+      fps: { numerator: 30, denominator: 1 },
+    },
+    frame: 30,
+  });
+  expect((await rendered.json()).maximum[0]).toBe(30);
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await pool(page)
+    .getByRole("option", { name: /frame witness/ })
+    .dblclick();
+  await expect(page.locator("#workflow-title")).toHaveText("代码");
+  await page.getByRole("button", { name: "交付", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "导出动画", exact: true }),
+  ).toBeEnabled();
+});

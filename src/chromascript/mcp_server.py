@@ -40,7 +40,8 @@ def _channel_message(item: dict[str, Any]) -> dict[str, Any]:
             f"Clip feedback {item['id']} for project {item['project_id']}, clip {item['clip_id']}, "
             f"{work['kind']} {work['id']}, base_revision_id {item['base_revision_id']}, "
             f"source_frame {source_frame}. User feedback (quoted): {json.dumps(item['message'], ensure_ascii=False)}. "
-            f"Call chromascript.update_clip_feedback(feedback_id={item['id']}, status=claimed) first. "
+            f"Acknowledge receipt with chromascript.mark_clip_feedback_delivered(feedback_id={item['id']}). "
+            f"Then call chromascript.update_clip_feedback(feedback_id={item['id']}, status=claimed). "
             f"After a successful claim, call chromascript.get_{work['kind']}(scene_id={work['id']}). "
             f"Edit only that work, preserving unrelated content. Save via chromascript.update_{work['kind']} "
             f"with that scene_id, the edited spec and the expected_revision_id you read. "
@@ -74,12 +75,11 @@ async def _push_feedback(root: Path, connection: Connection) -> None:
                     window = await call("wait_for_clip_feedback", {"after": cursor})
                 for item in window["items"]:
                     if item["status"] == "pending":
-                        # Use the raw outbound channel. Connection.notify intentionally
-                        # swallows closed-stream errors, which would falsely acknowledge delivery.
+                        # Closed streams terminate this poller. Only the receiving
+                        # agent acknowledges receipt, so an ignored notification can replay.
                         await connection.outbound.notify(
                             "notifications/claude/channel", _channel_message(item)
                         )
-                        await call("mark_clip_feedback_delivered", {"feedback_id": item["id"]})
                 cursor = window["cursor"]
                 delay = 1
             except (BrokenResourceError, ClosedResourceError):
@@ -98,7 +98,7 @@ async def _stop_feedback(task: asyncio.Task[None]) -> None:
         await task
 
 
-def create_mcp(root: Path) -> MCPServer:
+def create_mcp(root: Path, *, claude_channel: bool = False) -> MCPServer:
     server = MCPServer(
         "ChromaScript",
         log_level="WARNING",
@@ -142,7 +142,10 @@ def create_mcp(root: Path) -> MCPServer:
                 connection.exit_stack.push_async_callback(_stop_feedback, task)
         return result
 
-    server.middleware.append(feedback_channel)
+    # A writable stdio stream does not imply a client handles Claude channel messages.
+    # Only an explicitly configured adapter pushes notifications.
+    if claude_channel:
+        server.middleware.append(feedback_channel)
     server.middleware.append(private_cloud_validation)
 
     def register(name: str, model: type[BaseModel], description: str) -> None:

@@ -285,6 +285,7 @@ export type MotionCapabilities = {
     MotionSpec["engine"],
     {
       imports: string[];
+      render_available?: boolean;
       source_color_spaces?: { value: MotionSourceSpace; label: string }[];
     }
   >;

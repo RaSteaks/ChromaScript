@@ -54,12 +54,14 @@ def serve(
 
 
 @app.command()
-def mcp() -> None:
+def mcp(
+    claude_channel: Annotated[bool, typer.Option("--claude-channel", help="Push clip feedback to a channel-enabled Claude Code session.")] = False,
+) -> None:
     """Expose every capability through stdio; jobs remain owned by the daemon."""
     from .mcp_server import create_mcp
 
     ensure_daemon(workspace)
-    create_mcp(workspace).run(transport="stdio")
+    create_mcp(workspace, claude_channel=claude_channel).run(transport="stdio")
 
 
 @app.command("call")

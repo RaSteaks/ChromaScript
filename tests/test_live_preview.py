@@ -83,6 +83,37 @@ def test_preview_encodes_display_copy_and_straight_alpha():
 
 
 @pytest.mark.gpu
+def test_sequence_proxy_retains_large_logical_canvas_and_source_inpoint(tmp_path, renderer):
+    service = Service(tmp_path)
+    service._renderer = renderer
+    # The shader encodes success in alpha, independent of the preview's RGB view.
+    scene = SceneSpec(
+        name="canvas",
+        code="""fn shade(ctx: SceneContext) -> vec4<f32> {
+        let matches = ctx.resolution.x == 16384.0 && ctx.resolution.y == 8.0 && ctx.frame == 16777217u;
+        return vec4<f32>(0.5, 0.5, 0.5, select(0.0, 1.0, matches));
+    }""",
+    )
+    result = execute(
+        service,
+        "render_live_preview",
+        {
+            "request": {
+                "sequence_canvas": True,
+                "spec": scene.model_dump(),
+                "width": 16384,
+                "height": 8,
+                "fps": {"numerator": 30000, "denominator": 1001},
+                "frame": 16777217,
+            }
+        },
+    )
+    with Image.open(BytesIO(base64.b64decode(result["images"][0]["data"]))) as png:
+        assert png.size == (1280, 1)
+        assert png.getchannel("A").getextrema() == (255, 255)
+
+
+@pytest.mark.gpu
 def test_preview_draft_never_writes_revisions_jobs_or_artifacts(tmp_path, renderer, request):
     service = Service(tmp_path)
     service._renderer = renderer

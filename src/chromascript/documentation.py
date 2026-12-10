@@ -823,7 +823,7 @@ DOCUMENTS["sequence"] = (
     "independent version, duplicate_work and save the replacement reference with set_project_sequence and "
     "the revision you read. Audio uses get_project_audio/set_project_audio and seconds. "
     "For clip feedback, send_clip_feedback targets a clip and revision in the saved sequence. Claude Code "
-    "channel sessions receive notifications/claude/channel. Other agents can call wait_for_clip_feedback "
+    "sessions configured with mcp --claude-channel receive notifications/claude/channel. Other agents can call wait_for_clip_feedback "
     "in a loop with the returned cursor or list_clip_feedback by project. Claim pending feedback with "
     "update_clip_feedback before editing. Edit only its referenced work. Read get_scene or get_motion_scene "
     "with the supplied work ID, preserve unrelated source and layers, and save via update_scene or "

@@ -419,8 +419,14 @@ def test_claude_channel_push_with_in_memory_client(tmp_path, monkeypatch):
         # Legacy mode drives the SDK's real initialize handshake and JSON-RPC memory streams,
         # the same session path used by Claude Code on stdio. HTTP calls hit the daemon ASGI app.
         async with app.router.lifespan_context(app):
+            # A regular duplex MCP connection has no channel receiver. Its session
+            # must leave offline feedback pending for the explicitly enabled adapter.
+            async with Client(create_mcp(tmp_path), mode="legacy") as polling:
+                assert "claude/channel" not in (polling.server_capabilities.experimental or {})
+                await polling.list_tools()
+                assert service.get_clip_feedback_channel_state()["items"] == [first]
             async with Client(
-                create_mcp(tmp_path), mode="legacy", extensions=[Channel()]
+                create_mcp(tmp_path, claude_channel=True), mode="legacy", extensions=[Channel()]
             ) as client:
                 assert client.server_capabilities.experimental == {"claude/channel": {}}
                 received = await asyncio.wait_for(messages.get(), timeout=5)
@@ -433,6 +439,7 @@ def test_claude_channel_push_with_in_memory_client(tmp_path, monkeypatch):
                 }
                 for expected in [
                     "Offline note",
+                    "chromascript.mark_clip_feedback_delivered",
                     "chromascript.get_scene",
                     "chromascript.update_scene",
                     "chromascript.update_clip_feedback",
@@ -440,6 +447,11 @@ def test_claude_channel_push_with_in_memory_client(tmp_path, monkeypatch):
                     "source_frame 30",
                 ]:
                     assert expected in received.content
+                assert service.store.get("clip_feedback", first["id"])["delivered_at"] is None
+                await client.call_tool(
+                    "chromascript.mark_clip_feedback_delivered",
+                    {"request": {"feedback_id": first["id"]}},
+                )
                 live = service.send_clip_feedback(
                     pid, current["revision_id"], "animation", "Live note"
                 )
@@ -451,9 +463,8 @@ def test_claude_channel_push_with_in_memory_client(tmp_path, monkeypatch):
                 assert next_message.meta["work_id"] == motion["record"]["id"]
                 assert "chromascript.get_motion_scene" in next_message.content
                 assert "chromascript.update_motion_scene" in next_message.content
-                async with asyncio.timeout(5):
-                    while service.store.get("clip_feedback", live["id"])["delivered_at"] is None:
-                        await asyncio.sleep(0.01)
+                assert service.get_clip_feedback_channel_state()["items"] == [live]
+                await client.call_tool("chromascript.mark_clip_feedback_delivered", {"request": {"feedback_id": live["id"]}})
                 assert service.get_clip_feedback_channel_state() == {
                     "items": [],
                     "cursor": live["seq"],

@@ -99,6 +99,12 @@ const readLayout = (): Layout => {
   return { left: 240, right: 340, timeline: 300 };
 };
 
+type ProjectAudio = {
+  revision_id: string;
+  timeline: { clips: AudioClip[] };
+  assets: AudioAsset[];
+};
+
 /** Strip UI-only fields; the server model forbids unknown audio clip keys. */
 const savedAudio = (clips: AudioClip[]) =>
   clips.map((c) => ({
@@ -211,6 +217,7 @@ export function SequenceEditor({
   const [notice, setNotice] = useState("");
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
+  const [poolRefresh, setPoolRefresh] = useState(0);
   const audioHandle = useRef<PreviewAudioHandle>(null);
   const root = useRef<HTMLDivElement>(null);
 
@@ -227,6 +234,10 @@ export function SequenceEditor({
     [sequence, audio, assets],
   );
   const playing = speed !== 0;
+  const previewTrack = useMemo(
+    () => ({ timeline: { clips: audio }, assets }),
+    [audio, assets],
+  );
 
   const [seen, setSeen] = useState<Record<string, string>>(() => {
     try {
@@ -289,11 +300,7 @@ export function SequenceEditor({
         { project_id: projectId },
         controller.signal,
       ),
-      call<{
-        revision_id: string;
-        timeline: { clips: AudioClip[] };
-        assets: AudioAsset[];
-      }>("get_project_audio", { project_id: projectId }, controller.signal),
+      call<ProjectAudio>("get_project_audio", { project_id: projectId }, controller.signal),
     ])
       .then(([seq, aud]) => {
         if (controller.signal.aborted) return;
@@ -323,8 +330,52 @@ export function SequenceEditor({
 
   // Follow external changes: work revisions (agent edits) always refresh; the
   // sequence itself is adopted only when there is no local draft to protect.
-  const draftRef = useRef({ dirty, saved });
-  draftRef.current = { dirty, saved };
+  const draftRef = useRef({
+    dirty,
+    saved,
+    audioDirty,
+    audioRevision: audioSaved.revision,
+  });
+  draftRef.current = {
+    dirty,
+    saved,
+    audioDirty,
+    audioRevision: audioSaved.revision,
+  };
+
+  useEffect(() => {
+    // Initial loading already includes assets. Re-entering Edit or refreshing
+    // the pool picks up Sound-page imports without replacing local clip edits.
+    if (!active || !draftRef.current.saved) return;
+    const controller = new AbortController();
+    const base = draftRef.current.audioRevision;
+    void call<ProjectAudio>(
+      "get_project_audio",
+      { project_id: projectId },
+      controller.signal,
+    )
+      .then((reply) => {
+        if (controller.signal.aborted) return;
+        setAssets(reply.assets);
+        const latest = draftRef.current;
+        if (
+          !latest.audioDirty &&
+          latest.audioRevision === base &&
+          reply.revision_id !== base
+        ) {
+          setAudioSaved({
+            revision: reply.revision_id,
+            clips: reply.timeline.clips,
+          });
+          setAudio(reply.timeline.clips);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted)
+          setNotice(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => controller.abort();
+  }, [active, projectId, poolRefresh]);
   useEffect(() => {
     if (!projectId || !active || loadError) return;
     const timer = window.setInterval(() => {
@@ -418,7 +469,9 @@ export function SequenceEditor({
         setSaved({
           ...saved,
           revision_id: reply.revision_id,
-          sequence: reply.sequence ?? sequence,
+          // Compare future edits to the submitted draft. A saved reply can have
+          // different JSON key order after a project is reopened from SQLite.
+          sequence,
           works: reply.works ?? works,
         });
         if (reply.works) setWorks((w) => ({ ...w, ...reply.works }));
@@ -436,7 +489,9 @@ export function SequenceEditor({
           revision: reply.revision_id,
           clips: reply.timeline.clips,
         });
-        setAudio(reply.timeline.clips);
+        setAudio((current) =>
+          current === audio ? reply.timeline.clips : current,
+        );
       }
       return revision;
     } catch (cause) {
@@ -1098,6 +1153,10 @@ export function SequenceEditor({
         <MediaPool
           works={works}
           catalog={catalog}
+          onRefresh={() => {
+            catalog.refresh();
+            setPoolRefresh((n) => n + 1);
+          }}
           scenes={scenes}
           assets={assets}
           selected={poolItem}
@@ -1179,6 +1238,7 @@ export function SequenceEditor({
               compact
               key={projectId}
               ref={audioHandle}
+              draftTrack={previewTrack}
               projectId={projectId}
               active={active}
               playing={speed === 1}

@@ -239,7 +239,7 @@ MCP／CLI／HTTP 共用 `get_speech_config(provider="openai")`、`generate_speec
 claude mcp add chromascript -- "$PWD/.venv/bin/chromascript" --workspace "$PWD/workspace" mcp
 ```
 
-加 `-s user` 可对所有项目生效；默认只对当前项目生效。
+加 `-s user` 可对所有项目生效；默认只对当前项目生效。需要剪辑反馈推送时，在服务命令的 `mcp` 后加 `--claude-channel`，并在 Claude Code 中启用该通道。详见[序列反馈配置](docs/sequence-editor.md#delivering-feedback-to-agents)。
 
 **Codex**
 

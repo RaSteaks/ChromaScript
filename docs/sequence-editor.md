@@ -17,6 +17,8 @@ Every capability below is a registry operation (`@operation`), so HTTP, MCP
   (seconds, sample-accurate). The UI snaps audio edits to sequence frame boundaries
   computed from the exact rational rate, but storage stays in seconds.
 
+WGSL program-monitor requests use `render_live_preview` with `sequence_canvas: true`, the sequence width, height and fps, and the clip source frame. The daemon bounds the preview raster while preserving the logical canvas for the shader.
+
 ## Records
 
 `sequence` record, one per project, id = project id (owned like `audio_timeline`):
@@ -85,9 +87,10 @@ Feedback item:
    `update_clip_feedback`) and `meta` = `{feedback_id, project_id, clip_id, work_kind, work_id}`.
    The adapter calls `get_clip_feedback_channel_state()` once per connection for the workspace high-water
    mark and undelivered pending items through that cursor, as `{items, cursor}`.
-   After writing a notification it calls `mark_clip_feedback_delivered(feedback_id)`; this
-   idempotently timestamps the item. A disconnect between notification and acknowledgement
+   After receiving a notification the agent calls `mark_clip_feedback_delivered(feedback_id)`; this
+   idempotently timestamps receipt. Writing the notification alone leaves it eligible for replay. A disconnect between notification and acknowledgement
    can cause a replay, so claim by feedback ID before editing.
+   Configure the channel server command with `chromascript --workspace <path> mcp --claude-channel`. Plain `mcp` uses polling and leaves pending notifications available.
    Requires `claude --dangerously-load-development-channels server:<name>` (research preview).
 3. Any other MCP client: call `wait_for_clip_feedback` in a loop, or `list_clip_feedback`.
 
@@ -129,7 +132,7 @@ pq | hlg | prores-hq-srgb | prores-hq-pq | prores-hq-hlg`. Video requires an
 even raster and an available encoder. A null master requires video. Duration
 ends at the last clip end on any track, including muted tracks. A sequence with
 no clips cannot be delivered. Enabled tracks composite bottom-up in premultiplied
-linear ACEScg. Gaps are transparent black. The project soundtrack is mixed once
+linear ACEScg. Gaps are transparent black. Selected project SRT tracks are frozen at submission against the sequence timebase and included in the delivery folder and ZIP. The project soundtrack is mixed once
 against the full sequence duration. Work source ranges use sequence fps and
 dimensions, with composition duration extended when an in-point requires it.
 

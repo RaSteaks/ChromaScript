@@ -29,8 +29,10 @@ export function MediaPool({
   onInsert,
   onOpen,
   onCreate,
+  onRefresh,
 }: {
   catalog: MotionCatalog;
+  onRefresh: () => void;
   scenes: SceneRecord[];
   assets: AudioAsset[];
   works: Record<string, WorkSummary>;
@@ -85,7 +87,7 @@ export function MediaPool({
     <section className="media-pool" aria-label="媒体池">
       <div className="panel-bar">
         <h3>媒体池</h3>
-        <Button aria-label="刷新媒体池" onClick={catalog.refresh}>
+        <Button aria-label="刷新媒体池" onClick={onRefresh}>
           <RefreshCw size={14} />
         </Button>
       </div>

@@ -915,6 +915,10 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     setJob(null);
     setArtifacts([]);
   }
+  // Python uses the daemon's numerical runtime even without a rendering browser.
+  const renderAvailable =
+    draft &&
+    (caps?.engines[draft.engine]?.render_available ?? caps?.render_available);
   const proresEncoderUnavailable =
     !!proresEncoders &&
     !proresEncoders.find((item) => item.value === proresEncoder)?.available;
@@ -1681,7 +1685,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                     directoryPicking ||
                     !valid.spec ||
                     !!pending ||
-                    !caps?.render_available ||
+                    !renderAvailable ||
                     !directory.trim() ||
                     outputOptions?.engine !== draft.engine ||
                     !outputOptions?.videos.find(
@@ -1701,8 +1705,10 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                 <span>
                   {dirty
                     ? "请先保存当前动画。"
-                    : !caps?.render_available
-                      ? "本地导出需要 Chrome、FFmpeg 和动画依赖。"
+                    : !renderAvailable
+                      ? draft.engine === "python-float-v1"
+                        ? "本地 Python 渲染环境不可用。"
+                        : "本地导出需要 Chrome、FFmpeg 和动画依赖。"
                       : proresEncoderUnavailable
                         ? "所选 ProRes 编码器在本机不可用，请改选另一种编码。"
                         : output.video !== "none" &&

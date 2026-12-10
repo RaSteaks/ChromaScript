@@ -52,7 +52,7 @@ from .motion_sampling import MotionSamplingOperations, recover_samples
 from .music import music_environment
 from .operations import catalogue, operation
 from .presets import FRAME_RATES, RESOLUTIONS, builtins
-from .preview import LivePreviewRequest, preview_image
+from .preview import LivePreviewRequest, SequenceLivePreviewRequest, preview_image
 from .project_storage import ProjectStorageOperations, workspace_guard
 from .sequence import WorkKind, read_sequence
 from .sequence_render import SequenceRenderOperations
@@ -635,7 +635,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     @operation(
         "Render an unsaved draft as a bounded, single-sample sRGB PNG without creating a job."
     )
-    def render_live_preview(self, request: LivePreviewRequest) -> dict[str, Any]:
+    def render_live_preview(self, request: LivePreviewRequest | SequenceLivePreviewRequest) -> dict[str, Any]:
         settings = request.settings()
         # Use the draft's logical coordinates and rational time at reduced raster
         # resolution; scene storage and full-quality delivery settings stay untouched.

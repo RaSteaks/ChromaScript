@@ -9,7 +9,6 @@ import { engineClass, engineLabel } from "./SequenceTimeline";
 import {
   clipAt,
   clipEnd,
-  framesToSeconds,
   workKey,
   type SequenceSpec,
   type VideoClip,
@@ -61,6 +60,32 @@ export function SequenceViewer({
   }, [hit, upcoming]);
 
   const [cache, setCache] = useState<Record<string, Loaded>>({});
+  // Match the frozen compositor: every instance of a work uses the sequence
+  // canvas/clock and the longest source range needed by any enabled instance.
+  const motionSpecs = useMemo(() => {
+    const specs = new Map<string, MotionSpec>();
+    for (const track of sequence.tracks) {
+      if (!track.enabled) continue;
+      for (const clip of track.clips) {
+        if (clip.work.kind !== "motion_scene") continue;
+        const key = workKey(clip.work);
+        const entry = cache[key];
+        if (!entry) continue;
+        const spec = specs.get(key) ?? {
+          ...(entry.spec as MotionSpec),
+          width: sequence.width,
+          height: sequence.height,
+          fps: sequence.fps,
+        };
+        spec.frames = Math.max(
+          spec.frames,
+          clip.source_start_frame + clip.duration_frames,
+        );
+        specs.set(key, spec);
+      }
+    }
+    return specs;
+  }, [cache, sequence]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [retry, setRetry] = useState(0);
   const loading = useRef(new Set<string>());
@@ -100,15 +125,15 @@ export function SequenceViewer({
   const key = hit ? workKey(hit.clip.work) : "";
   const summary = hit ? works[key] : undefined;
   const loaded = hit ? cache[key] : undefined;
-  // WGSL previews follow the sequence raster/rate, fitted inside 1280×720.
-  const scale = Math.min(1, 1280 / sequence.width, 720 / sequence.height);
+  // The daemon bounds the proxy raster while retaining the logical shader canvas.
   const live = useLivePreview(
     hit && hit.clip.work.kind === "scene" ? hit.clip.work.id : "",
     hit && hit.clip.work.kind === "scene" && loaded
       ? {
           spec: loaded.spec as Scene,
-          width: Math.max(2, Math.round(sequence.width * scale)),
-          height: Math.max(2, Math.round(sequence.height * scale)),
+          sequence_canvas: true,
+          width: sequence.width,
+          height: sequence.height,
           fps: sequence.fps,
           frame: hit.sourceFrame,
         }
@@ -171,28 +196,17 @@ export function SequenceViewer({
         )}
         {mounted.map((clip) => {
           const k = workKey(clip.work);
-          const entry = cache[k];
-          if (clip.work.kind !== "motion_scene" || !entry) return null;
-          const spec = entry.spec as MotionSpec;
+          const spec = motionSpecs.get(k);
+          if (!spec) return null;
           const visible = hit?.clip.id === clip.id;
-          // Sequence-rate source frame → the work's own integer frame (exact rationals).
-          const sourceFrame = visible
-            ? hit!.sourceFrame
-            : clip.source_start_frame;
-          const seconds = framesToSeconds(sourceFrame, sequence.fps);
-          const workFrame = Math.min(
-            spec.frames - 1,
-            Math.floor(
-              (seconds * spec.fps.numerator) / spec.fps.denominator + 1e-9,
-            ),
-          );
+          const sourceFrame = visible ? hit.sourceFrame : clip.source_start_frame;
           return (
             <div key={k} className="viewer-layer" hidden={!visible}>
               {spec.engine === "python-float-v1" ? (
                 <PythonPreview
                   onPresented={visible ? acknowledge : undefined}
                   spec={spec}
-                  frame={workFrame}
+                  frame={sourceFrame}
                   active={active && visible}
                 />
               ) : (
@@ -203,7 +217,7 @@ export function SequenceViewer({
                   projectId={projectId}
                   active={active && visible}
                   composing={false}
-                  externalFrame={workFrame}
+                  externalFrame={sourceFrame}
                   title="节目"
                 />
               )}

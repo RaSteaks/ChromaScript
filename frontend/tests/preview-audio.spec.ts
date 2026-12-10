@@ -101,7 +101,7 @@ for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);
       await page
-        .getByRole("button", { name: "继续编辑与预览", exact: true })
+        .getByRole("button", { name: "代码", exact: true })
         .click();
       await expect(page.locator(".live-preview-image")).toBeVisible();
     } else {

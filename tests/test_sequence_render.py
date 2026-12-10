@@ -3,12 +3,14 @@
 import base64
 import io
 import json
+import zipfile
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from chromascript.artifacts import archive_members, stream_zip
 from chromascript.audio import AudioClip, AudioTimeline
 from chromascript.color import transform
 from chromascript.errors import ChromaError
@@ -18,9 +20,11 @@ from chromascript.images import read_image
 from chromascript.models import SceneSpec
 from chromascript.motion import MotionOutput, MotionSpec
 from chromascript.operations import execute
+from chromascript.project_storage import migrate
 from chromascript.sequence import SequenceTimeline
 from chromascript.sequence_color import graphics_white, screenshot_to_aces, sdr_mapping
 from chromascript.service import Service
+from chromascript.subtitles import ProjectSubtitles
 from chromascript.worker import run
 
 ENTRY = "import numpy as np\n\ndef render(t, frame, width, height):\n"
@@ -66,6 +70,50 @@ def test_python_template_preview_and_export(tmp_path):
         read_image(path / "masters/00000000.exr")[0][0, 0], [3, -0.5, 0, 0.5]
     )
     assert json.loads((path / "verification.json").read_text())["engine"] == "python-float-v1"
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_sequence_delivers_frozen_subtitles_to_folder_and_zip(tmp_path, partitioned):
+    service = Service(tmp_path)
+    if partitioned:
+        migrate(service.store)
+    pid = service.create_project("Subtitled cut")["project"]["id"]
+    work = service.create_motion_scene(pid, template_id="python")
+    timeline = SequenceTimeline.model_validate(
+        {
+            "width": 32,
+            "height": 16,
+            "fps": RATE,
+            "tracks": [{"clips": [clip(work, "motion_scene", 0, 3, 30)]}],
+        }
+    )
+    rid = service.set_project_sequence(pid, "0", timeline)["revision_id"]
+    selected = ProjectSubtitles.model_validate(
+        {
+            "tracks": [
+                {
+                    "language": "en",
+                    "fps": RATE,
+                    "frames": 60,
+                    "cues": [{"start_frame": 0, "end_frame": 60, "en": "Original"}],
+                }
+            ]
+        }
+    )
+    saved = service.set_project_subtitles(pid, "0", selected)
+    job = service.submit_sequence_render(pid, rid)["job"]
+    service.set_project_subtitles(pid, saved["revision_id"], ProjectSubtitles())
+    run(service.store.root, job["id"])
+    result = service.get_job(job["id"])
+    assert result["job"]["status"] == "completed", result["job"]["error"]
+    # Clip to the 3-frame NTSC sequence at time zero, independent of clip in-point.
+    expected = b"1\n00:00:00,000 --> 00:00:00,100\nOriginal\n\n"
+    assert (Path(job["export_path"]) / "subtitles.en.srt").read_bytes() == expected
+    artifact = next(a for a in result["artifacts"] if a["kind"] == "delivery-archive")
+    with zipfile.ZipFile(
+        io.BytesIO(b"".join(stream_zip(archive_members(service.store, artifact))))
+    ) as archive:
+        assert archive.read("subtitles.en.srt") == expected
 
 
 @pytest.mark.parametrize(

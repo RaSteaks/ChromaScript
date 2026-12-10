@@ -31,7 +31,12 @@ type AudioClock = {
   duration: number;
   frameDuration: number;
 };
-type ClipPlayback = { clock: AudioClock; cycle: number; positionedAt: number };
+type ClipPlayback = {
+  clock: AudioClock;
+  cycle: number;
+  positionedAt: number;
+  sourceOffset: number;
+};
 export type PreviewAudioHandle = {
   unlock: () => void;
   seek: (seconds: number) => void;
@@ -47,6 +52,7 @@ export function PreviewAudio({
   frameDuration,
   clockKey,
   compact = false,
+  draftTrack,
   ref,
 }: {
   projectId: string;
@@ -57,6 +63,7 @@ export function PreviewAudio({
   frameDuration: number;
   clockKey: string;
   compact?: boolean;
+  draftTrack?: Pick<Track, "assets" | "timeline">;
   ref: Ref<PreviewAudioHandle>;
 }) {
   const [track, setTrack] = useState<Track | null>(null);
@@ -137,7 +144,7 @@ export function PreviewAudio({
   }, [volume]);
 
   useEffect(() => {
-    if (!active || !projectId) return;
+    if (!active || !projectId || draftTrack) return;
     const abort = new AbortController();
     let timer: number;
     const load = async () => {
@@ -174,9 +181,9 @@ export function PreviewAudio({
       abort.abort();
       window.clearTimeout(timer);
     };
-  }, [projectId, active, retry, stop]);
+  }, [projectId, active, retry, stop, draftTrack]);
 
-  const current = track?.project_id === projectId ? track : null;
+  const current = draftTrack ?? (track?.project_id === projectId ? track : null);
   useEffect(() => {
     // Anchor once to the visual transport, then use the audio device clock.
     // Frame acknowledgements can be delayed by GPU work; they must not cause
@@ -240,8 +247,13 @@ export function PreviewAudio({
         gain.gain.value = 10 ** (clip.gain_db / 20);
         const target = clip.source_start_seconds + offset;
         const position = positions.current.get(audio);
+        // A draft trim or move can change the source under a running playhead.
+        const sourceOffset = clip.source_start_seconds - clip.start_seconds;
         const entered =
-          !position || position.clock !== transport || position.cycle !== cycle;
+          !position ||
+          position.clock !== transport ||
+          position.cycle !== cycle ||
+          position.sourceOffset !== sourceOffset;
         // Seek once on entry/resume/loop/user seek. While buffering or seeking,
         // allow the in-flight range request/decoder to finish instead of chasing
         // a target that advances every 25 ms. Only settled playback can recover
@@ -259,6 +271,7 @@ export function PreviewAudio({
             clock: transport,
             cycle,
             positionedAt: ctx.currentTime,
+            sourceOffset,
           });
           if (Math.abs(audio.currentTime - target) > 0.03)
             audio.currentTime = target;
@@ -326,7 +339,7 @@ export function PreviewAudio({
     >
       {(current?.timeline.clips ?? []).map((clip, index) => (
         <PreviewClip
-          key={`${projectId}:${current!.revision_id}:${index}`}
+          key={`${projectId}:${draftTrack ? "draft" : track?.revision_id}:${index}:${clip.asset_id}`}
           bind={bind}
           index={index}
           src={artifactUrl(clip.asset_id)}

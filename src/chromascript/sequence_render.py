@@ -55,6 +55,7 @@ from .sequence import (
 )
 from .sequence_color import screenshot_to_aces, sdr_mapping
 from .store import Store, canonical, identifier, now
+from .subtitles import freeze_subtitles
 
 SDR_BATCH = 8
 
@@ -180,6 +181,8 @@ class SequenceRenderOperations(SequenceOperations):
                 if kind == "motion_scene":
                     source = {**source, "engine": source.get("engine", "remotion-sdr-v1")}
                 works[f"{kind}:{identity}"] = {"revision_id": revision["id"], "spec": source}
+            # Freeze selected SRTs against the full cut while the project revision is locked.
+            subtitles = freeze_subtitles(self.store, project_id, settings)
             audio = freeze_audio(self.store, project_id, settings)
             audio_record = audio or _record(db, "audio_timeline", project_id) or {"revision_id": "0"}
             # Admission and the frozen mix use the same soundtrack, including a
@@ -226,6 +229,7 @@ class SequenceRenderOperations(SequenceOperations):
             "sequence": record["sequence"],
             "works": works,
             "audio": audio,
+            **({"subtitles": subtitles} if subtitles else {}),
             "audio_revision_id": audio_record["revision_id"],
             "runtime": motion_identity(),
             "color_configuration": color_info(),

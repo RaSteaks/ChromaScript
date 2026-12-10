@@ -3,6 +3,7 @@ import { call } from "./api";
 import type { Scene } from "./types";
 
 export type LivePreviewRequest = {
+  sequence_canvas?: true;
   spec: Scene;
   width: number;
   height: number;
@@ -49,6 +50,7 @@ export function useLivePreview(
   // During playback, changing time must not invalidate an otherwise current
   // render: even a GPU slower than the refresh cap must be able to show frames.
   const spec = request?.spec;
+  const sequenceCanvas = request?.sequence_canvas;
   const width = request?.width;
   const height = request?.height;
   const numerator = request?.fps.numerator;
@@ -59,13 +61,14 @@ export function useLivePreview(
       spec
         ? JSON.stringify({
             spec,
+            sequence_canvas: sequenceCanvas,
             width,
             height,
             fps: { numerator, denominator },
             frame: stillFrame,
           })
         : "",
-    [spec, width, height, numerator, denominator, stillFrame],
+    [spec, sequenceCanvas, width, height, numerator, denominator, stillFrame],
   );
   const active = enabled && visible && !!recipe;
 

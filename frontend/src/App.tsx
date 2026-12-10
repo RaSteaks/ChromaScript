@@ -556,14 +556,14 @@ export default function App() {
 
   useEffect(() => {
     const unload = (e: BeforeUnloadEvent) => {
-      if (dirty) {
+      if (dirty || sequenceDirty) {
         e.preventDefault();
         e.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", unload);
     return () => window.removeEventListener("beforeunload", unload);
-  }, [dirty]);
+  }, [dirty, sequenceDirty]);
 
   useEffect(() => {
     if (!projectId) return;
