@@ -125,6 +125,7 @@ export default function App() {
   // Engine adapters stay mounted: switching authoring languages never discards a draft.
   const [family, setFamily] = useState<"wgsl" | "motion">("wgsl");
   const motionEditor = useRef<MotionWorkbenchHandle>(null);
+  const autoOpened = useRef(false);
   const [motionSession, setMotionSession] = useState<MotionSession>({
     record: null,
     dirty: false,
@@ -476,6 +477,10 @@ export default function App() {
   }, [boot, connectionEpoch]);
 
   useEffect(() => {
+    // Each project starts with its first WGSL scene, or a fresh opportunity
+    // to open an animation when the code page has no WGSL work to show.
+    autoOpened.current = false;
+    setFamily("wgsl");
     if (!projectId) {
       setProjectLoading(false);
       // An empty project selection must not retain another project's task/results context.
@@ -1071,6 +1076,28 @@ export default function App() {
   const currentName =
     family === "wgsl" ? draft?.name : motionSession.record?.name;
   const hasDrafts = dirty || motionSession.dirty || sequenceDirty || soundDirty;
+  // An animation-only project opens its latest work once per project visit.
+  useEffect(() => {
+    if (tab !== "workspace" || step !== "preview" || !projectId) return;
+    if (sharedBusy || catalog.loading) return;
+    if (sceneId || motionSession.record || autoOpened.current) return;
+    const latest = [...catalog.items].sort((a, b) =>
+      b.updated_at.localeCompare(a.updated_at),
+    )[0];
+    if (!latest) return;
+    autoOpened.current = true;
+    // The user can leave Code while the source is loading.
+    motionEditor.current?.open(latest.id, () => setFamily("motion"));
+  }, [
+    tab,
+    step,
+    projectId,
+    sharedBusy,
+    catalog.loading,
+    catalog.items,
+    sceneId,
+    motionSession.record,
+  ]);
   const sequenceDelivery =
     step === "delivery" &&
     !!projectId &&

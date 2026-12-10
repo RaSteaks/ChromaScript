@@ -161,9 +161,6 @@ test("MCP updates the existing editor, specification and preview without reloadi
   await expect(page.getByLabel("当前作品", { exact: true })).toContainText(
     latest.scene.name,
   );
-  await expect(page.locator(".workbench-context .save-state")).toContainText(
-    latest.revision_id.slice(0, 8),
-  );
   await expect(
     page.getByRole("button", { name: "保存作品", exact: true }),
   ).toBeDisabled();
@@ -182,6 +179,16 @@ test("MCP updates the existing editor, specification and preview without reloadi
     kind: "motion",
   });
   expect(jobs.total).toBe(0);
+  // Saved revisions are shown beside the selected work in the shared library.
+  await page
+    .getByRole("navigation", { name: "创作流程" })
+    .getByRole("button", { name: "作品", exact: true })
+    .click();
+  const row = page.getByRole("row").filter({ hasText: latest.scene.name });
+  await expect(row).toHaveAttribute("data-current", "true");
+  await expect(
+    row.getByRole("cell", { name: latest.revision_id.slice(0, 8), exact: true }),
+  ).toBeVisible();
 });
 
 test("external updates retain all draft fields, the save baseline and explicit save errors", async ({
@@ -189,7 +196,9 @@ test("external updates retain all draft fields, the save baseline and explicit s
 }) => {
   const { saved, mcpUpdate } = await setup(page);
   await editor(page).fill(source("本地未保存代码"));
+  await page.locator("summary").filter({ hasText: "源码设置" }).click();
   await page.getByLabel("动画名称", { exact: true }).fill("本地未保存名称");
+  await page.locator("summary").filter({ hasText: "画面与时间" }).click();
   await page.getByLabel("宽度", { exact: true }).fill("333");
   await page.getByLabel("总帧数", { exact: true }).fill("20");
   await page.getByLabel("常用帧率", { exact: true }).selectOption("24/1");

@@ -77,7 +77,7 @@ export type MotionSession = {
 export type MotionWorkbenchHandle = {
   refresh: () => void;
   save: () => void;
-  open: (id: string) => void;
+  open: (id: string, onOpened?: () => void) => void;
   create: (engine: MotionSpec["engine"], template?: string) => void;
 };
 const pageSize = 20;
@@ -525,10 +525,10 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       setRefresh((old) => old + 1);
     },
     save: () => void save(),
-    open: (id) => {
+    open: (id, onOpened = onSelected) => {
       // Returning from WGSL is a view change, never a reload of the retained animation draft.
-      if (savedRef.current?.record.id === id) onSelected();
-      else guard("打开其他作品", () => void open(id));
+      if (savedRef.current?.record.id === id) onOpened();
+      else guard("打开其他作品", () => void open(id, onOpened));
     },
     create: (engine, template) =>
       guard("新建作品", () => void create(template ?? null, engine)),
@@ -666,13 +666,13 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     setSyncPaused(false);
     setError("");
   }
-  async function open(sceneId: string) {
+  async function open(sceneId: string, onOpened = onSelected) {
     const reply = await run("读取动画", () =>
       call<MotionReply>("get_motion_scene", { scene_id: sceneId }),
     );
     if (reply) {
       select(reply);
-      onSelected();
+      onOpened();
     }
   }
   async function create(

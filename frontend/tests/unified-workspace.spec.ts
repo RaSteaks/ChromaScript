@@ -72,6 +72,63 @@ async function stage(page: Page, step: "preview" | "delivery" | "jobs") {
     .click();
 }
 
+test("automatic selection follows each project visit and respects navigation during a read", async ({
+  page,
+}) => {
+  const { call, other, react } = await setup(page);
+  await call("create_motion_scene", {
+    project_id: other.id,
+    template_id: "radiance",
+  });
+  const latest = await call<MotionReply>("create_motion_scene", {
+    project_id: other.id,
+    spec: react.scene,
+  });
+  const { project: native } = await call<{ project: { id: string } }>(
+    "create_project",
+    { name: "WGSL only" },
+  );
+  const scene = await call<SceneReply>("create_scene", {
+    project_id: native.id,
+    template_id: "gradient",
+  });
+  await page.reload();
+  const project = page.getByLabel("当前项目", { exact: true });
+  await project.selectOption(other.id);
+  let held = false;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/operations/get_motion_scene", async (route) => {
+    const args = route.request().postDataJSON();
+    // The catalogue reads immutable revisions too. Only hold the editor's open.
+    if (!held && args.scene_id === latest.record.id && !args.revision_id) {
+      held = true;
+      await gate;
+    }
+    return route.continue();
+  });
+  try {
+    await stage(page, "preview");
+    await expect.poll(() => held).toBe(true);
+    await expect(project).toBeDisabled();
+    await page.getByRole("button", { name: "剪辑", exact: true }).click();
+  } finally {
+    release();
+  }
+  await expect(project).toBeEnabled();
+  await expect(page.locator("#workflow-title")).toHaveText("剪辑");
+  await stage(page, "preview");
+  await expect(work(page)).toHaveValue(`motion:${latest.record.id}`);
+  await project.selectOption(native.id);
+  await expect(work(page)).toHaveValue(`wgsl:${scene.record.id}`);
+  await expect(wgslCode(page)).toBeVisible();
+  await project.selectOption(other.id);
+  await expect(work(page)).toHaveValue(`motion:${latest.record.id}`);
+  await expect(motionCode(page)).toBeVisible();
+});
+
 test("one library opens WGSL, Three.js and React without rewriting existing revisions", async ({
   page,
 }, info) => {

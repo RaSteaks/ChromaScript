@@ -62,7 +62,7 @@ for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);
       await page
-        .getByRole("button", { name: "继续编辑与预览", exact: true })
+        .getByRole("button", { name: "代码", exact: true })
         .click();
       await expect(page.locator(".live-preview-image")).toBeVisible();
       await expect
@@ -77,6 +77,9 @@ for (const engine of ["native", "three-float-v1", "remotion-sdr-v1"]) {
         .toEqual([1280, 720]);
     } else {
       await page.getByRole("button", { name: "代码", exact: true }).click();
+      // This code-only view requests no filmstrips. Release WebKit request
+      // interception so large native HDR Blob uploads reach the local encoder intact.
+      await page.unroute("**/api/operations/render_work_thumbnails");
       await page
         .getByLabel("当前项目", { exact: true })
         .selectOption(project.id);

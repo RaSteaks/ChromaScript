@@ -26,7 +26,13 @@ import {
 } from "lucide-react";
 import { ApiError, call } from "./api";
 import { ClipInspector, type ClipFeedback } from "./ClipInspector";
-import { Button, Notice, Toast } from "./components";
+import {
+  Button,
+  Notice,
+  PreviewPanel,
+  Toast,
+  type PreviewPanelHandle,
+} from "./components";
 import { MediaPool, type PoolItem } from "./MediaPool";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
 import {
@@ -46,6 +52,7 @@ import {
   emptySequence,
   findClip,
   formatTimecode,
+  frameAtRate,
   framesToSeconds,
   insertClip,
   moveClip,
@@ -60,6 +67,7 @@ import {
   workSourceLimit,
   type AudioAsset,
   type AudioClip,
+  type FramePosition,
   type SequenceReply,
   type SequenceSpec,
   type VideoClip,
@@ -69,6 +77,7 @@ import {
 import type { MotionSpec, Scene, SceneRecord } from "./types";
 
 type Snapshot = { sequence: SequenceSpec; audio: AudioClip[] };
+type HistoryEntry = Snapshot & { formatChosen: boolean };
 type Layout = { left: number; right: number; timeline: number };
 
 const LAYOUT_KEY = "chromascript.sequence-layout";
@@ -197,13 +206,23 @@ export function SequenceEditor({
   const [peaks, setPeaks] = useState<Record<string, number[][] | undefined>>(
     {},
   );
-  const [past, setPast] = useState<Snapshot[]>([]);
-  const [future, setFuture] = useState<Snapshot[]>([]);
-  const [playhead, setPlayhead] = useState(0);
+  // Intent is part of undo history: choosing a preset and then choosing the
+  // default again still pins the format. Any saved sequence already owns it.
+  const [formatChosen, setFormatChosen] = useState(false);
+  const [matched, setMatched] = useState<Snapshot | null>(null);
+  const [past, setPast] = useState<HistoryEntry[]>([]);
+  const [future, setFuture] = useState<HistoryEntry[]>([]);
+  // Keep each point on the clock where it was set. Undoing a rate change can
+  // then recover even a frame that fell between frames on the other clock.
+  const [cursor, setCursor] = useState<FramePosition>({
+    frame: 0,
+    rate: sequence.fps,
+  });
   const [speed, setSpeed] = useState(0); // 0 = stopped; ±1/2/4/8 shuttle (J/K/L)
-  const [marks, setMarks] = useState<{ in: number | null; out: number | null }>(
-    { in: null, out: null },
-  );
+  const [markPositions, setMarkPositions] = useState<{
+    in: FramePosition | null;
+    out: FramePosition | null;
+  }>({ in: null, out: null });
   const [zoom, setZoomState] = useState(
     () => Number(localStorage.getItem(ZOOM_KEY)) || 4,
   );
@@ -218,12 +237,23 @@ export function SequenceEditor({
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
   const [poolRefresh, setPoolRefresh] = useState(0);
+  const monitorPanel = useRef<PreviewPanelHandle>(null);
   const audioHandle = useRef<PreviewAudioHandle>(null);
   const root = useRef<HTMLDivElement>(null);
 
   const rate = sequence.fps;
+  const playhead = frameAtRate(cursor, rate);
+  const marks = useMemo(
+    () => ({
+      in: markPositions.in && frameAtRate(markPositions.in, rate),
+      out: markPositions.out && frameAtRate(markPositions.out, rate),
+    }),
+    [markPositions, rate],
+  );
   const sequenceDirty =
-    !!saved && JSON.stringify(sequence) !== JSON.stringify(saved.sequence);
+    !!saved &&
+    ((saved.revision_id === "0" && formatChosen) ||
+      JSON.stringify(sequence) !== JSON.stringify(saved.sequence));
   const audioDirty =
     JSON.stringify(savedAudio(audio)) !==
     JSON.stringify(savedAudio(audioSaved.clips));
@@ -311,6 +341,8 @@ export function SequenceEditor({
         setAudioSaved({ revision: aud.revision_id, clips: aud.timeline.clips });
         setAudio(aud.timeline.clips);
         setAssets(aud.assets);
+        setFormatChosen(false);
+        setMatched(null);
         setPast([]);
         setFuture([]);
         setSelection(new Set());
@@ -335,12 +367,16 @@ export function SequenceEditor({
     saved,
     audioDirty,
     audioRevision: audioSaved.revision,
+    sequence,
+    audio,
   });
   draftRef.current = {
     dirty,
     saved,
     audioDirty,
     audioRevision: audioSaved.revision,
+    sequence,
+    audio,
   };
 
   useEffect(() => {
@@ -423,10 +459,16 @@ export function SequenceEditor({
     setSequence(next.sequence);
     setAudio(next.audio);
   }, []);
-  const commit = useCallback((_label: string, before: Snapshot) => {
-    setPast((p) => [...p.slice(-HISTORY_LIMIT + 1), before]);
-    setFuture([]);
-  }, []);
+  const commit = useCallback(
+    (_label: string, before: Snapshot) => {
+      setPast((p) => [
+        ...p.slice(-HISTORY_LIMIT + 1),
+        { ...before, formatChosen },
+      ]);
+      setFuture([]);
+    },
+    [formatChosen],
+  );
   /** Apply an edit and record it as one undo step. */
   const edit = useCallback(
     (next: Snapshot, label: string) => {
@@ -437,16 +479,19 @@ export function SequenceEditor({
   );
   const undo = useCallback(() => {
     if (!past.length) return;
-    setFuture((f) => [{ sequence, audio }, ...f]);
-    apply(past[past.length - 1]);
+    setFuture((f) => [{ sequence, audio, formatChosen }, ...f]);
+    const previous = past[past.length - 1];
+    setFormatChosen(previous.formatChosen);
+    apply(previous);
     setPast((p) => p.slice(0, -1));
-  }, [past, sequence, audio, apply]);
+  }, [past, sequence, audio, formatChosen, apply]);
   const redo = useCallback(() => {
     if (!future.length) return;
-    setPast((p) => [...p, { sequence, audio }]);
+    setPast((p) => [...p, { sequence, audio, formatChosen }]);
+    setFormatChosen(future[0].formatChosen);
     apply(future[0]);
     setFuture((f) => f.slice(1));
-  }, [future, sequence, audio, apply]);
+  }, [future, sequence, audio, formatChosen, apply]);
 
   /* --------------------------------------------------------------- save */
   const save = useCallback(async (): Promise<string | null> => {
@@ -518,13 +563,23 @@ export function SequenceEditor({
   ]);
 
   /* ----------------------------------------------------------- playback */
+  const setPlayhead = useCallback(
+    (frame: number) => {
+      setCursor((previous) =>
+        previous.frame === frame && previous.rate === rate
+          ? previous
+          : { frame, rate },
+      );
+    },
+    [rate],
+  );
   const seek = useCallback(
     (frame: number) => {
       const f = Math.max(0, Math.round(frame));
       setPlayhead(f);
       audioHandle.current?.seek(framesToSeconds(f, rate));
     },
-    [rate],
+    [rate, setPlayhead],
   );
   const handledFeedback = useRef<typeof feedbackTarget>(null);
   useEffect(() => {
@@ -585,9 +640,9 @@ export function SequenceEditor({
     };
     handle = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(handle);
-    // The clock restarts only when transport speed changes, not on each frame.
+    // Re-anchor on a speed or timebase change. Frame updates share the running clock.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [speed]);
+  }, [speed, rate.numerator, rate.denominator]);
   const togglePlay = useCallback(() => {
     audioHandle.current?.unlock();
     if (playing) setSpeed(0);
@@ -642,24 +697,65 @@ export function SequenceEditor({
         setNotice("作品是视频素材，请放到视频轨道。");
         return;
       }
+      if (!saved) return;
       const key = workKey({ kind: media.kind, id: media.id });
+      const firstMotion =
+        media.kind === "motion_scene" &&
+        sequence.tracks.every((track) => !track.clips.length);
       let summary = works[key];
-      if (!summary) {
+      // Undo can leave a cached summary for a work absent from the saved
+      // sequence. Read its current revision before it sets the draft's format.
+      if (!summary || firstMotion) {
         try {
           summary = await summarize(media.kind, media.id);
-          setWorks((w) => ({ ...w, [key]: summary! }));
+          // Source reads are asynchronous. A later edit or reload owns the
+          // current draft, including any format the user chose while waiting.
+          if (
+            draftRef.current.sequence !== sequence ||
+            draftRef.current.audio !== audio ||
+            draftRef.current.saved !== saved
+          ) {
+            setNotice("序列已更新，请重新添加素材。");
+            return;
+          }
+          setWorks((w) => ({ ...w, [key]: summary }));
         } catch (cause) {
           setNotice(cause instanceof Error ? cause.message : String(cause));
           return;
         }
       }
-      // Default length: the whole authored animation, or 5 s for unbounded WGSL.
+      // WGSL has no authored canvas or clock. Its five-second default, like a
+      // finite motion work's source range, is measured on the resulting clock.
+      let base = sequence;
+      if (
+        firstMotion &&
+        saved.revision_id === "0" &&
+        !formatChosen &&
+        summary.width &&
+        summary.height &&
+        summary.fps &&
+        (sequence.width !== summary.width ||
+          sequence.height !== summary.height ||
+          rate.numerator !== summary.fps.numerator ||
+          rate.denominator !== summary.fps.denominator)
+      ) {
+        base = {
+          ...sequence,
+          width: summary.width,
+          height: summary.height,
+          fps: {
+            numerator: summary.fps.numerator,
+            denominator: summary.fps.denominator,
+          },
+        };
+      }
       const length =
-        workSourceLimit(summary, rate) ?? Math.max(1, secondsToFrame(5, rate));
+        workSourceLimit(summary, base.fps) ??
+        Math.max(1, secondsToFrame(5, base.fps));
       const clip: VideoClip = {
         id: newClipId(),
         work: { kind: media.kind, id: media.id },
-        start_frame: frame,
+        start_frame: frameAtRate({ frame, rate }, base.fps),
         source_start_frame: 0,
         duration_frames: length,
         label: "",
@@ -667,15 +763,17 @@ export function SequenceEditor({
       const track = lane?.track ?? targetTrack;
       const next =
         mode === "insert"
-          ? insertClip(sequence, track, clip)
-          : overwriteClip(sequence, track, clip);
+          ? insertClip(base, track, clip)
+          : overwriteClip(base, track, clip);
       edit(
         { sequence: next, audio },
         mode === "insert" ? "插入片段" : "覆盖片段",
       );
+      setFormatChosen(true);
+      if (base !== sequence) setMatched({ sequence: next, audio });
       setSelection(new Set([`v:${clip.id}`]));
     },
-    [audio, sequence, works, rate, edit, targetTrack],
+    [audio, sequence, works, rate, edit, targetTrack, saved, formatChosen],
   );
 
   const splitAtPlayhead = useCallback(() => {
@@ -831,13 +929,17 @@ export function SequenceEditor({
           return (handled(), seek(duration));
         case "i":
         case "I":
-          return (handled(), setMarks((m) => ({ ...m, in: playhead })));
         case "o":
-        case "O":
-          return (handled(), setMarks((m) => ({ ...m, out: playhead })));
+        case "O": {
+          handled();
+          const mark = k === "i" ? "in" : "out";
+          setMarkPositions((m) => ({ ...m, [mark]: { frame: playhead, rate } }));
+          return;
+        }
         case "x":
         case "X":
-          if (e.altKey) return (handled(), setMarks({ in: null, out: null }));
+          if (e.altKey)
+            return (handled(), setMarkPositions({ in: null, out: null }));
           return;
         case "Delete":
         case "Backspace":
@@ -889,6 +991,7 @@ export function SequenceEditor({
     nudge,
     seek,
     playhead,
+    rate,
     sequence,
     duration,
     removeSelection,
@@ -946,8 +1049,12 @@ export function SequenceEditor({
       });
     };
 
-  const updateSettings = (patch: Partial<SequenceSpec>) =>
+  const updateSettings = (
+    patch: Partial<Pick<SequenceSpec, "width" | "height" | "fps">>,
+  ) => {
     edit({ sequence: { ...sequence, ...patch }, audio }, "序列设置");
+    setFormatChosen(true);
+  };
   const hasClips = sequence.tracks.some((t) => t.clips.length > 0);
 
   if (!projectId) return <p className="workflow-empty">请先选择项目。</p>;
@@ -1146,6 +1253,13 @@ export function SequenceEditor({
             </Button>
           </Toast>
           <Toast text={notice} error />
+          {matched?.sequence === sequence && matched.audio === audio && (
+            <Toast
+              text={`序列画幅已匹配作品：${sequence.width}×${sequence.height} · ${rate.numerator}${rate.denominator === 1 ? "" : "/" + rate.denominator} fps`}
+            >
+              <Button onClick={undo}>撤销</Button>
+            </Toast>
+          )}
         </>
       )}
 
@@ -1182,8 +1296,22 @@ export function SequenceEditor({
           onPointerDown={resize("left")}
           onKeyDown={splitterKeys("left", 1)}
         />
-        <section className="program-monitor" aria-label="节目">
+        <PreviewPanel
+          className="program-monitor"
+          ref={monitorPanel}
+          label="节目监视器"
+          active={active}
+          toolbar={
+            <div className="monitor-heading">
+              <h3>节目监视器</h3>
+              <span>
+                {sequence.width} × {sequence.height} · {rate.numerator}/{rate.denominator} fps
+              </span>
+            </div>
+          }
+        >
           <SequenceViewer
+            monitorPanel={monitorPanel}
             durationHasAudio={audio.length > 0}
             onSeen={remember}
             projectId={projectId}
@@ -1248,7 +1376,7 @@ export function SequenceEditor({
               clockKey={`sequence:${projectId}`}
             />
           </div>
-        </section>
+        </PreviewPanel>
         <div
           className="splitter vertical"
           role="separator"
@@ -1275,6 +1403,7 @@ export function SequenceEditor({
           savedRevision={saved?.revision_id ?? "0"}
           dirty={sequenceDirty}
           onSave={save}
+          onMatchRaster={updateSettings}
           onUpdateClip={(clip, label) => {
             const found = findClip(sequence, clip.id);
             if (!found) return;

@@ -93,6 +93,7 @@ export function ClipInspector({
   savedRevision,
   dirty,
   onSave,
+  onMatchRaster,
   onUpdateClip,
   onUpdateAudio,
   onIndependent,
@@ -110,6 +111,7 @@ export function ClipInspector({
   savedRevision: string;
   dirty: boolean;
   onSave: () => Promise<string | null>;
+  onMatchRaster: (raster: Pick<SequenceSpec, "width" | "height">) => void;
   onUpdateClip: (clip: VideoClip, label: string) => void;
   onUpdateAudio: (index: number, clip: AudioClip) => void;
   onIndependent: (clip: VideoClip) => Promise<void>;
@@ -128,6 +130,7 @@ export function ClipInspector({
         savedRevision={savedRevision}
         dirty={dirty}
         onSave={onSave}
+        onMatchRaster={onMatchRaster}
         onUpdateClip={onUpdateClip}
         onIndependent={onIndependent}
       />
@@ -224,6 +227,7 @@ function VideoInspector({
   savedRevision,
   dirty,
   onSave,
+  onMatchRaster,
   onUpdateClip,
   onIndependent,
 }: {
@@ -237,10 +241,17 @@ function VideoInspector({
   savedRevision: string;
   dirty: boolean;
   onSave: () => Promise<string | null>;
+  onMatchRaster: (raster: Pick<SequenceSpec, "width" | "height">) => void;
   onUpdateClip: (clip: VideoClip, label: string) => void;
   onIndependent: (clip: VideoClip) => Promise<void>;
 }) {
   const summary = works[workKey(clip.work)];
+  const sourceRaster =
+    summary?.width &&
+    summary.height &&
+    summary.width * sequence.height !== summary.height * sequence.width
+      ? { width: summary.width, height: summary.height }
+      : null;
   const uses = sequence.tracks
     .flatMap((t) => t.clips)
     .filter((c) => workKey(c.work) === workKey(clip.work)).length;
@@ -324,6 +335,16 @@ function VideoInspector({
           <dt>起点</dt>
           <dd>{formatTimecode(clip.start_frame, sequence.fps)}</dd>
         </dl>
+        {sourceRaster && (
+          <div className="inspector-shared">
+            <p>
+              作品与序列的宽高比不同。匹配画幅会应用到整条序列，保留当前帧率。
+            </p>
+            <Button onClick={() => onMatchRaster(sourceRaster)}>
+              将序列画幅改为 {sourceRaster.width}×{sourceRaster.height}
+            </Button>
+          </div>
+        )}
         <h4>时间</h4>
         <div className="inspector-grid">
           <FrameField

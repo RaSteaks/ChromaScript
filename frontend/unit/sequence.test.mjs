@@ -57,6 +57,33 @@ test("timecode uses nominal frames and exact rational seconds", () => {
   assert.equal(s.secondsToFrameFloor(1, { numerator: 30, denominator: 1 }), 30);
 });
 
+test("frame positions snap to the nearest destination frame on the exact rational clock", () => {
+  const rate = { numerator: 30000, denominator: 1001 };
+  assert.equal(
+    s.frameAtRate(
+      { frame: 150, rate },
+      { numerator: 24000, denominator: 1001 },
+    ),
+    120,
+  );
+  const oneFps = { numerator: 1, denominator: 1 };
+  assert.equal(
+    s.frameAtRate({ frame: 1, rate: { numerator: 2, denominator: 1 } }, oneFps),
+    1,
+  );
+  // The result is just below a half-frame boundary at this supported rate.
+  // Converting through floating-point seconds would round it up.
+  const position = {
+    frame: 1073741824,
+    rate: { numerator: 2147483647, denominator: 2147483646 },
+  };
+  assert.equal(s.frameAtRate(position, oneFps), 1073741823);
+  assert.equal(
+    s.workSourceLimit({ frames: 3, fps: { numerator: 2, denominator: 1 } }, oneFps),
+    1,
+  );
+});
+
 test("split keeps the work and offsets the right half's source", () => {
   const out = s.splitClip(seq(clip("a", 10, 30, 5)), "a", 20);
   assert.deepEqual(spans(out), [

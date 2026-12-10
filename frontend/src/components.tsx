@@ -10,9 +10,23 @@ import {
   type ButtonHTMLAttributes,
   type ReactNode,
   type TextareaHTMLAttributes,
+  type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
 import { X, Maximize2, Minimize2, Search as SearchIcon } from "lucide-react";
+
+/**
+ * A preview frame takes the shape of the authored raster, so portrait (9:16) and
+ * square works are not shown as a sliver inside a fixed 16:9 box. The ratio is a
+ * plain number (width / height) so CSS can also derive a capped frame width.
+ * Missing or invalid sizes fall back to the stylesheet's 16:9 default.
+ */
+export function frameAspectStyle(
+  size?: { width: number; height: number } | null,
+): CSSProperties | undefined {
+  if (!size || !(size.width > 0) || !(size.height > 0)) return undefined;
+  return { "--frame-ratio": String(size.width / size.height) } as CSSProperties;
+}
 
 /** Canonical controls retain native keyboard behavior and stable pending geometry. */
 export function Button({

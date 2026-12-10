@@ -1800,9 +1800,14 @@ input[type="search"]::-webkit-search-cancel-button {
   gap: var(--space-lg);
 }
 .motion-preview-surface {
+  /* Shape follows the authored raster (--frame-ratio = width / height, set by
+     frameAspectStyle). The width is capped so the frame is at most 440px tall:
+     a portrait work becomes a centred 9:16 frame instead of a sliver inside a
+     16:9 box, and a landscape work keeps its full-width 16:9 frame. */
   position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
+  width: min(100%, calc(440px * var(--frame-ratio, 1.7778)));
+  margin-inline: auto;
+  aspect-ratio: var(--frame-ratio, 16 / 9);
   min-height: 160px;
   max-height: 440px;
   overflow: hidden;
@@ -1911,7 +1916,9 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 .is-expanded .preview-stage,
 .is-expanded .motion-preview-surface {
-  /* The picture owns spare height; transport controls always keep intrinsic height. */
+  /* The picture owns spare height; transport controls always keep intrinsic height.
+     The player letterboxes the authored raster inside, whatever its shape. */
+  width: 100%;
   flex: 1 1 0;
   min-height: 180px;
   max-height: none;
@@ -3210,6 +3217,23 @@ input[type="search"]::-webkit-search-cancel-button {
   min-height: 0;
   background: var(--color-previewBackground);
 }
+/* One heading and transport surround every engine, including in the expanded
+   monitor. Only the picture grows, so short desktop windows keep a usable frame. */
+.program-monitor > .preview-panel-toolbar {
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+}
+.program-monitor .monitor-heading {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.program-monitor > .preview-panel-content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 .sequence-viewer {
   display: flex;
   flex-direction: column;
@@ -3241,7 +3265,40 @@ input[type="search"]::-webkit-search-cancel-button {
   min-height: 0;
 }
 .viewer-layer {
-  overflow: auto;
+  /* The engine preview fills the monitor's picture area and letterboxes inside
+     it; it must never scroll inside the monitor. */
+  overflow: hidden;
+}
+/* Embedded animations use the monitor's heading, caption and expand control.
+   Their surface fills the layer and the player contains the sequence raster. */
+.viewer-layer > .motion-preview-panel:not(.is-expanded) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.viewer-layer > .motion-preview-panel:not(.is-expanded) > .preview-panel-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+.viewer-layer > .motion-preview-panel:not(.is-expanded) > .preview-panel-content > * {
+  flex-shrink: 0;
+}
+.viewer-layer > .motion-preview-panel:not(.is-expanded) .motion-preview-surface {
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto;
+}
+.viewer-layer > .motion-preview-panel:not(.is-expanded) .motion-preview-status {
+  min-height: 0;
+  padding: 2px 0 0;
 }
 .viewer-layer[hidden] {
   display: none;
@@ -3632,11 +3689,18 @@ input[type="search"]::-webkit-search-cancel-button {
   gap: var(--space-sm);
 }
 .python-frame {
+  /* Same authored-raster shape and 440px height cap as .motion-preview-surface. */
   position: relative;
-  aspect-ratio: 16 / 9;
+  width: min(100%, calc(440px * var(--frame-ratio, 1.7778)));
+  margin-inline: auto;
+  aspect-ratio: var(--frame-ratio, 16 / 9);
   background: var(--color-previewBackground);
   border-radius: 0;
   overflow: hidden;
+}
+.python-frame > .python-preview {
+  /* A wide authored raster can be shorter than the program monitor's minimum. */
+  min-height: 0;
 }
 .sequence-delivery {
   display: flex;

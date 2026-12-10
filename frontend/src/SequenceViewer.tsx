@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { RefObject } from "react";
 import { call } from "./api";
-import { Button, Notice } from "./components";
+import { Button, Notice, type PreviewPanelHandle } from "./components";
 import { useLivePreview } from "./livePreview";
 import { MotionPreview } from "./MotionPreview";
 import { PythonPreview } from "./PythonPreview";
@@ -26,6 +27,7 @@ type Loaded = { revision: string; spec: Scene | MotionSpec };
  */
 export function SequenceViewer({
   projectId,
+  monitorPanel,
   sequence,
   works,
   playhead,
@@ -35,6 +37,7 @@ export function SequenceViewer({
   onSeen,
   durationHasAudio,
 }: {
+  monitorPanel: RefObject<PreviewPanelHandle | null>;
   durationHasAudio: boolean;
   projectId: string;
   sequence: SequenceSpec;
@@ -177,14 +180,7 @@ export function SequenceViewer({
     : false;
 
   return (
-    <div className="sequence-viewer" aria-label="节目监视器">
-      <div className="monitor-heading">
-        <h3>节目监视器</h3>
-        <span>
-          {sequence.width} × {sequence.height} · {sequence.fps.numerator}/
-          {sequence.fps.denominator} fps
-        </span>
-      </div>
+    <div className="sequence-viewer">
       <div className="viewer-picture">
         {!hit && (
           <div className="viewer-gap">
@@ -218,7 +214,7 @@ export function SequenceViewer({
                   active={active && visible}
                   composing={false}
                   externalFrame={sourceFrame}
-                  title="节目"
+                  monitorPanel={monitorPanel}
                 />
               )}
             </div>

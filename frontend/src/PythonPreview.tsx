@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { call } from "./api";
-import { Notice } from "./components";
+import { frameAspectStyle, Notice } from "./components";
 import type { MotionSpec } from "./types";
 
 type FrameReply = {
@@ -147,7 +147,7 @@ export function PythonWorkbenchPreview({
         <h2>实时预览</h2>
         <span className="tiny-label">本地 Python · ACEScg → sRGB 显示副本</span>
       </div>
-      <div className="python-frame">
+      <div className="python-frame" style={frameAspectStyle(spec)}>
         {spec ? (
           <PythonPreview
             spec={spec}

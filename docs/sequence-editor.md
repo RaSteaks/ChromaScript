@@ -17,6 +17,19 @@ Every capability below is a registry operation (`@operation`), so HTTP, MCP
   (seconds, sample-accurate). The UI snaps audio edits to sequence frame boundaries
   computed from the exact rational rate, but storage stays in seconds.
 
+When the editor inserts or overwrites the first video clip in a never-saved
+sequence, it reads the current work revision and adopts its authored raster and
+exact frame rate before calculating clip duration. The insertion point, playhead
+and in/out marks snap to the nearest frame at the same time on the new clock.
+An explicit format choice (including a return to the default preset) can be saved
+on an empty sequence. That choice, a previous video insertion, or a saved revision
+fixes the format. Undo restores the prior draft, format choice and positions on
+the original clock. WGSL works take their raster and frame rate from the sequence.
+When aspect ratios differ, the clip inspector can match the whole sequence’s
+raster while preserving its clock and edit points. Both actions edit the draft.
+HTTP, MCP and CLI use the same revision-checked `set_project_sequence` to save
+the chosen dimensions, rational rate and clips together.
+
 WGSL program-monitor requests use `render_live_preview` with `sequence_canvas: true`, the sequence width, height and fps, and the clip source frame. The daemon bounds the preview raster while preserving the logical canvas for the shader.
 
 ## Records

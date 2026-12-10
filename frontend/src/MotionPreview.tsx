@@ -1,4 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { Play, RefreshCw } from "lucide-react";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
@@ -6,6 +14,7 @@ import { call, encodeHDRPreview } from "./api";
 import {
   Button,
   Field,
+  frameAspectStyle,
   Notice,
   PreviewPanel,
   type PreviewPanelHandle,
@@ -39,7 +48,7 @@ export const MotionPreview = memo(function MotionPreview({
   composing,
   externalFrame,
   onPresented,
-  title,
+  monitorPanel,
 }: {
   spec: MotionSpec | null;
   sceneId: string;
@@ -48,8 +57,8 @@ export const MotionPreview = memo(function MotionPreview({
   composing: boolean;
   externalFrame?: number;
   onPresented?: () => void;
-  /** Heading/label override for hosts such as the sequence program monitor. */
-  title?: string;
+  /** The program monitor owns the expanded view across clip and engine changes. */
+  monitorPanel?: RefObject<PreviewPanelHandle | null>;
 }) {
   const audio = useRef<PreviewAudioHandle>(null);
   const activeView = useRef(active);
@@ -433,7 +442,8 @@ export const MotionPreview = memo(function MotionPreview({
       )
         return;
       // Escape from the opaque iframe must reach its enclosing large viewer.
-      if (data.type === "exit-expanded-preview") panel.current?.close();
+      if (data.type === "exit-expanded-preview")
+        (monitorPanel ?? panel).current?.close();
       if (
         data.type === "hdr-status" &&
         picture.ready &&
@@ -519,7 +529,7 @@ export const MotionPreview = memo(function MotionPreview({
     };
     window.addEventListener("message", message);
     return () => window.removeEventListener("message", message);
-  }, [recipe, hdrPreview, acknowledgeFrame, requestFrame]);
+  }, [recipe, hdrPreview, acknowledgeFrame, requestFrame, monitorPanel]);
 
   useEffect(() => {
     const pauseHidden = () => {
@@ -543,20 +553,79 @@ export const MotionPreview = memo(function MotionPreview({
     ? acceptedSpec.fps.numerator / acceptedSpec.fps.denominator
     : 1;
   const maxFrame = (accepted?.frames || spec?.frames || 1) - 1;
+  const surface = (
+    <div
+      className="motion-preview-surface"
+      aria-busy={pending}
+      style={frameAspectStyle(spec)}
+    >
+      {pictures.map((picture) => (
+        <iframe
+          key={picture.channel}
+          title={picture.ready ? "动画画面" : "正在准备的动画画面"}
+          className={picture.ready ? "motion-frame" : "motion-frame candidate"}
+          sandbox="allow-scripts"
+          ref={(node) => {
+            if (node) windows.current.set(picture.channel, node);
+            else windows.current.delete(picture.channel);
+          }}
+          srcDoc={picture.html}
+          tabIndex={-1}
+          aria-hidden={!picture.ready}
+        />
+      ))}
+      <div ref={videoHost} className="motion-hdr-video" />
+      {!accepted && (
+        <div className="empty-state">
+          <Play size={30} aria-hidden="true" />
+          <p>
+            {pending ? "正在准备动画画面…" : "编辑代码后，画面将在这里显示。"}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+  const status = (
+    <div className="motion-preview-status" role="status">
+      {pending
+        ? "正在编译草稿…"
+        : error
+          ? error.channel
+            ? "当前帧未能预览；可拖动时间线重试，或重新编译。"
+            : accepted
+              ? "当前草稿未能预览；上一版可用画面已保留。"
+              : "当前草稿未能预览，请检查下方错误。"
+          : stale
+            ? "显示上一版画面，等待当前草稿编译。"
+            : accepted
+              ? externalFrame !== undefined
+                ? "固定作品版本 · 网页 sRGB 预览"
+                : accepted.hdr?.message || "当前草稿 · 网页 sRGB 预览"
+              : "等待代码预览"}
+    </div>
+  );
+  if (monitorPanel) {
+    // The monitor already labels the transform and owns the transport. Leave
+    // the whole picture area to the player while retaining compile/error state.
+    return (
+      <div className="motion-preview-panel">
+        <div className="preview-panel-content">
+          {surface}
+          {(pending || stale || error) && status}
+          <Notice text={error?.message || ""} error />
+        </div>
+      </div>
+    );
+  }
   return (
     <PreviewPanel
       ref={panel}
       className="motion-preview-panel"
-      label={
-        title ??
-        (externalFrame === undefined ? "动画实时预览" : "固定版本试听画面")
-      }
+      label={externalFrame === undefined ? "动画实时预览" : "固定版本试听画面"}
       active={active}
       toolbar={
         <div className="section-heading">
-          <h2>
-            {title ?? (externalFrame === undefined ? "实时预览" : "试听画面")}
-          </h2>
+          <h2>{externalFrame === undefined ? "实时预览" : "试听画面"}</h2>
           <span className="tiny-label">
             {spec?.engine === "remotion-sdr-v1"
               ? "Remotion · SDR"
@@ -569,51 +638,8 @@ export const MotionPreview = memo(function MotionPreview({
         </div>
       }
     >
-      <div className="motion-preview-surface" aria-busy={pending}>
-        {pictures.map((picture) => (
-          <iframe
-            key={picture.channel}
-            title={picture.ready ? "动画画面" : "正在准备的动画画面"}
-            className={
-              picture.ready ? "motion-frame" : "motion-frame candidate"
-            }
-            sandbox="allow-scripts"
-            ref={(node) => {
-              if (node) windows.current.set(picture.channel, node);
-              else windows.current.delete(picture.channel);
-            }}
-            srcDoc={picture.html}
-            tabIndex={-1}
-            aria-hidden={!picture.ready}
-          />
-        ))}
-        <div ref={videoHost} className="motion-hdr-video" />
-        {!accepted && (
-          <div className="empty-state">
-            <Play size={30} aria-hidden="true" />
-            <p>
-              {pending ? "正在准备动画画面…" : "编辑代码后，画面将在这里显示。"}
-            </p>
-          </div>
-        )}
-      </div>
-      <div className="motion-preview-status" role="status">
-        {pending
-          ? "正在编译草稿…"
-          : error
-            ? error.channel
-              ? "当前帧未能预览；可拖动时间线重试，或重新编译。"
-              : accepted
-                ? "当前草稿未能预览；上一版可用画面已保留。"
-                : "当前草稿未能预览，请检查下方错误。"
-            : stale
-              ? "显示上一版画面，等待当前草稿编译。"
-              : accepted
-                ? externalFrame !== undefined
-                  ? "固定作品版本 · 网页 sRGB 预览"
-                  : accepted.hdr?.message || "当前草稿 · 网页 sRGB 预览"
-                : "等待代码预览"}
-      </div>
+      {surface}
+      {status}
       {externalFrame === undefined && (
         <PreviewTimeline
           animation

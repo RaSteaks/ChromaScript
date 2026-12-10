@@ -8,6 +8,7 @@
  */
 
 export type Rate = { numerator: number; denominator: number };
+export type FramePosition = { frame: number; rate: Rate };
 export type WorkKind = "scene" | "motion_scene";
 export type WorkRef = { kind: WorkKind; id: string };
 export type VideoClip = {
@@ -95,6 +96,27 @@ export const secondsToFrameFloor = (seconds: number, rate: Rate) =>
   // A tiny epsilon keeps exact boundaries (e.g. 1.0 s at 30/1) from flooring down.
   Math.floor((seconds * rate.numerator) / rate.denominator + 1e-9);
 
+/** Map a nonnegative frame between rational clocks. Edit points snap to the
+ * nearest frame (ties forward), while a source duration must round down. */
+export function frameAtRate(
+  position: FramePosition,
+  target: Rate,
+  rounding: "nearest" | "floor" = "nearest",
+): number {
+  const source = position.rate;
+  if (
+    source.numerator === target.numerator &&
+    source.denominator === target.denominator
+  )
+    return position.frame;
+  // Products of supported 32-bit rate components can exceed JS integer precision.
+  const numerator =
+    BigInt(position.frame) * BigInt(source.denominator) * BigInt(target.numerator);
+  const denominator = BigInt(source.numerator) * BigInt(target.denominator);
+  const bias = rounding === "nearest" ? denominator / 2n : 0n;
+  return Number((numerator + bias) / denominator);
+}
+
 /** Non-drop-frame SMPTE-style label; NTSC rates count nominal (rounded-up) frames. */
 export function formatTimecode(frame: number, rate: Rate): string {
   const nominal = Math.max(1, Math.ceil(rate.numerator / rate.denominator));
@@ -168,12 +190,9 @@ export function workSourceLimit(
   rate: Rate,
 ): number | null {
   if (!summary || summary.frames === null || !summary.fps) return null;
-  // Authored length in seconds, resampled at the sequence rate (floor: never past the end).
-  const seconds =
-    (summary.frames * summary.fps.denominator) / summary.fps.numerator;
   return Math.max(
     1,
-    Math.floor((seconds * rate.numerator) / rate.denominator + 1e-9),
+    frameAtRate({ frame: summary.frames, rate: summary.fps }, rate, "floor"),
   );
 }
 

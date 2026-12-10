@@ -1,6 +1,7 @@
 // The 剪辑 stage: NLE layout, keyboard editing, revision-checked save and clip feedback.
 import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
+import type { SequenceReply } from "../src/sequence";
 import type { MotionReply, SceneReply } from "../src/types";
 
 async function setup(page: Page) {
@@ -106,6 +107,273 @@ test("media pool edits clips in with insert/overwrite and razor at the playhead"
     [react.record.id, 10, 10, 20],
     [wgsl.record.id, 30, 0, 150],
   ]);
+});
+
+test("portrait first edit matches the draft, undoes atomically and fits both monitors", async ({
+  page,
+}, testInfo) => {
+  const { call, project } = await setup(page);
+  await call("create_motion_scene", {
+    project_id: project.id,
+    spec: {
+      engine: "remotion-sdr-v1",
+      name: "竖屏画幅",
+      width: 1080,
+      height: 1920,
+      frames: 4632,
+      fps: { numerator: 24, denominator: 1 },
+      code: `export default function Picture() {
+        return <div data-picture="" style={{width:"100%",height:"100%",background:"#345b59",
+          border:"24px solid #d6c39f",boxSizing:"border-box",display:"grid",placeItems:"center",
+          color:"white",fontSize:112}}>画幅</div>;
+      }`,
+    },
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  const work = pool(page).getByRole("option", { name: /竖屏画幅/ });
+  await work.click();
+  await page.keyboard.press(",");
+  const toolbar = page.getByRole("toolbar", { name: "剪辑工具" });
+  const raster = toolbar.getByRole("combobox", { name: "画幅", exact: true });
+  const clock = toolbar.getByRole("combobox", { name: "帧率", exact: true });
+  const monitor = page.locator(".program-monitor");
+  const clip = page.locator(".timeline-clip.engine-react");
+  const toast = page
+    .locator(".workspace-toast")
+    .filter({ hasText: "序列画幅已匹配作品：1080×1920 · 24 fps" });
+  await expect(raster).toHaveValue("1080x1920");
+  await expect(clock).toHaveValue("24/1");
+  await expect(clip).toHaveCount(1);
+  expect(
+    (
+      await call<SequenceReply>("get_project_sequence", {
+        project_id: project.id,
+      })
+    ).revision_id,
+  ).toBe("0");
+  await toast.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(clip).toHaveCount(0);
+  await expect(raster).toHaveValue("1920x1080");
+  await expect(clock).toHaveValue("30/1");
+  // Overwrite takes the same path. The source's 4632 authored frames stay 4632.
+  await work.click();
+  await page.keyboard.press(".");
+  await expect(clock).toHaveValue("24/1");
+  await page.getByRole("button", { name: "保存序列", exact: true }).click();
+  await expect(toolbar.locator(".save-state")).toContainText("已保存");
+  const saved = await call<SequenceReply>("get_project_sequence", {
+    project_id: project.id,
+  });
+  expect(saved.sequence).toMatchObject({
+    width: 1080,
+    height: 1920,
+    fps: { numerator: 24, denominator: 1 },
+    tracks: [{ clips: [{ duration_frames: 4632 }] }],
+  });
+  // Measure the actual composition inside the real player, including its black bars.
+  const iframe = monitor.locator('iframe[title="动画画面"]');
+  const picture = iframe.contentFrame().locator("[data-picture]");
+  async function checkFit(ratio: number, filename: string) {
+    await expect
+      .poll(async () => {
+        const box = await picture.boundingBox();
+        const holder = await iframe.boundingBox();
+        const available = await monitor.locator(".viewer-picture").boundingBox();
+        if (!box || !holder || !available) return Infinity;
+        const height = Math.min(holder.height, holder.width / ratio);
+        const width = height * ratio;
+        return Math.max(
+          // A nested toolbar or status row must not shrink the fitted preview.
+          Math.abs(available.height - holder.height - 8), // 4px surround on each edge
+          Math.abs(box.width - width),
+          Math.abs(box.height - height),
+          Math.abs(box.x - holder.x - (holder.width - width) / 2),
+          Math.abs(box.y - holder.y - (holder.height - height) / 2),
+        );
+      })
+      .toBeLessThan(2);
+    const overflow = await monitor
+      .locator(
+        ".sequence-viewer, .viewer-picture, .viewer-layer:visible, .motion-preview-panel:visible",
+      )
+      .evaluateAll((nodes) =>
+        nodes.some(
+          (node) =>
+            node.scrollHeight > node.clientHeight + 1 ||
+            node.scrollWidth > node.clientWidth + 1,
+        ),
+      );
+    expect(overflow).toBe(false);
+    expect(
+      await monitor.evaluate((node) => node.scrollHeight - node.clientHeight),
+    ).toBeLessThanOrEqual(1);
+    await page.screenshot({ path: testInfo.outputPath(filename + ".png") });
+  }
+  await expect(iframe).toBeVisible({ timeout: 20000 });
+  await expect(toast).toBeHidden();
+  for (const [width, height] of [
+    [1000, 580],
+    [1440, 900],
+    [1920, 1080],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await checkFit(9 / 16, `portrait-${width}x${height}`);
+    await monitor.getByRole("button", { name: "大屏查看" }).click();
+    const expanded = page.getByRole("dialog", { name: "节目监视器 · 大屏查看" });
+    await expect(expanded).toBeVisible();
+    expect(await expanded.boundingBox()).toMatchObject({ x: 0, y: 0, width, height });
+    await expect(expanded.getByRole("group", { name: "播放控制" })).toBeInViewport();
+    await checkFit(9 / 16, `expanded-${width}x${height}`);
+    await picture.click(); // Escape from the sandbox must close the monitor too.
+    await page.keyboard.press("Escape");
+    await expect(expanded).toHaveCount(0);
+  }
+  // A deliberate landscape canvas still governs rendering. The inspector action
+  // changes the entire draft's raster without moving edit points or its clock.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await raster.selectOption("1920x1080");
+  await checkFit(16 / 9, "landscape-1440x900");
+  await page.getByRole("button", { name: "将序列画幅改为 1080×1920" }).click();
+  await expect(raster).toHaveValue("1080x1920");
+  await expect(clock).toHaveValue("24/1");
+  await toolbar.getByRole("button", { name: /撤销/ }).click();
+  await expect(raster).toHaveValue("1920x1080");
+});
+
+test("first video edit stays on the audio cue across clock changes and undo", async ({
+  page,
+}) => {
+  const { call, project, react } = await setup(page);
+  const { asset } = await call<{ asset: { id: string } }>("create_audio", {
+    project_id: project.id,
+    name: "5 秒提示音",
+    spec: { duration_seconds: 5, events: [{ duration_seconds: 5 }] },
+  });
+  await call("set_project_audio", {
+    project_id: project.id,
+    expected_revision_id: "0",
+    timeline: { clips: [{ asset_id: asset.id }] },
+  });
+  await call("update_motion_scene", {
+    scene_id: react.record.id,
+    expected_revision_id: react.revision_id,
+    spec: { ...react.scene, fps: { numerator: 24, denominator: 1 } },
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await expect(page.locator(".timeline-clip.audio")).toHaveCount(1);
+  await pool(page)
+    .getByRole("option", { name: /React 片头/ })
+    .click();
+  for (let frame = 0; frame < 7; frame++)
+    await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("i");
+  await page.keyboard.press("End");
+  await page.keyboard.press("o");
+  const playhead = page.getByRole("slider", { name: "时间线播放头" });
+  const marks = page.locator(".transport-time.muted");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "150");
+  await page.keyboard.press(",");
+  await expect(playhead).toHaveAttribute("aria-valuenow", "120");
+  await expect(marks).toContainText("入 00:00:00:06 出 00:00:05:00");
+  const toolbar = page.getByRole("toolbar", { name: "剪辑工具" });
+  await toolbar.getByRole("button", { name: /撤销/ }).click();
+  await expect(playhead).toHaveAttribute("aria-valuenow", "150");
+  // Frame 7 at 30 fps lies between frames on the 24 fps clock.
+  await expect(marks).toContainText("入 00:00:00:07 出 00:00:05:00");
+  await toolbar.getByRole("button", { name: /重做/ }).click();
+  await expect(playhead).toHaveAttribute("aria-valuenow", "120");
+  await toolbar.getByRole("button", { name: "保存序列", exact: true }).click();
+  await expect(toolbar.locator(".save-state")).toContainText("已保存");
+  const saved = await call<SequenceReply>("get_project_sequence", {
+    project_id: project.id,
+  });
+  expect(saved.sequence).toMatchObject({
+    fps: { numerator: 24, denominator: 1 },
+    tracks: [{ clips: [{ start_frame: 120, duration_frames: 30 }] }],
+  });
+});
+
+test("a first edit after undo takes the current work revision", async ({
+  page,
+}) => {
+  const { call, react } = await setup(page);
+  const toolbar = page.getByRole("toolbar", { name: "剪辑工具" });
+  const raster = toolbar.getByRole("combobox", { name: "画幅" });
+  const work = pool(page).getByRole("option", { name: /React 片头/ });
+  await work.click();
+  await page.keyboard.press(".");
+  await expect(raster).toHaveValue("320x180");
+  await toolbar.getByRole("button", { name: /撤销/ }).click();
+  await call("update_motion_scene", {
+    scene_id: react.record.id,
+    expected_revision_id: react.revision_id,
+    spec: {
+      ...react.scene,
+      width: 360,
+      height: 640,
+      fps: { numerator: 25, denominator: 1 },
+      frames: 125,
+    },
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await expect(work).toContainText("125 帧");
+  await work.click();
+  await page.keyboard.press(",");
+  await expect(raster).toHaveValue("360x640");
+  await expect(toolbar.getByRole("combobox", { name: "帧率" })).toHaveValue(
+    "25/1",
+  );
+  await expect(page.locator(".timeline-clip.engine-react")).toHaveAttribute(
+    "aria-label",
+    /125 帧/,
+  );
+});
+
+test("explicit or saved empty format survives the first video edit", async ({
+  page,
+}) => {
+  const { call, project } = await setup(page);
+  const toolbar = page.getByRole("toolbar", { name: "剪辑工具" });
+  const clock = toolbar.getByRole("combobox", { name: "帧率", exact: true });
+  const raster = toolbar.getByRole("combobox", { name: "画幅", exact: true });
+  await clock.selectOption("25/1");
+  await clock.selectOption("30/1");
+  const save = toolbar.getByRole("button", { name: "保存序列", exact: true });
+  await expect(save).toBeEnabled();
+  const work = pool(page).getByRole("option", { name: /React 片头/ });
+  await work.click();
+  await page.keyboard.press(".");
+  await expect(page.locator(".timeline-clip.engine-react")).toHaveCount(1);
+  await expect(raster).toHaveValue("1920x1080");
+  await toolbar.getByRole("button", { name: /撤销/ }).click();
+  await save.click();
+  await expect(toolbar.locator(".save-state")).toContainText("已保存");
+  const saved = await call<SequenceReply>("get_project_sequence", {
+    project_id: project.id,
+  });
+  expect(saved.sequence).toMatchObject({
+    width: 1920,
+    height: 1080,
+    fps: { numerator: 30, denominator: 1 },
+    tracks: [{ clips: [] }],
+  });
+  await call("set_project_sequence", {
+    project_id: project.id,
+    expected_revision_id: saved.revision_id,
+    sequence: {
+      width: 1080,
+      height: 1920,
+      fps: { numerator: 25, denominator: 1 },
+    },
+  });
+  await page.reload();
+  await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  await expect(clock).toHaveValue("25/1");
+  await work.click();
+  await page.keyboard.press(",");
+  await page.getByRole("button", { name: "将序列画幅改为 320×180" }).click();
+  await expect(raster).toHaveValue("320x180");
+  await expect(clock).toHaveValue("25/1");
 });
 
 test("selected clip sends feedback that the agent queue can read", async ({
@@ -599,7 +867,7 @@ test("draft soundtrack previews new assets and survives pool refresh", async ({
 
 test("Python uses sequence frame and canvas, and exports without a browser renderer", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.route(
     "**/api/operations/get_motion_capabilities",
     async (route) => {
@@ -616,11 +884,17 @@ test("Python uses sequence frame and canvas, and exports without a browser rende
       engine: "python-float-v1",
       name: "frame witness",
       frames: 12,
-      width: 64,
-      height: 32,
+      width: 1200,
+      height: 240,
       fps: { numerator: 24, denominator: 1 },
       source_color_space: "ACEScg",
-      code: "import numpy as np\n\ndef render(t, frame, width, height):\n    return np.full((height,width,3), frame, dtype=np.float32)",
+      code: `import numpy as np
+
+def render(t, frame, width, height):
+    image = np.full((height, width, 3), frame, dtype=np.float32)
+    image[:max(1, height // 8), :, 1] = 1
+    image[-max(1, height // 8):, :, 2] = 1
+    return image`,
     },
   });
   await call("set_project_sequence", {
@@ -667,6 +941,17 @@ test("Python uses sequence frame and canvas, and exports without a browser rende
     .getByRole("option", { name: /frame witness/ })
     .dblclick();
   await expect(page.locator("#workflow-title")).toHaveText("代码");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const preview = page.locator(".python-frame");
+  const image = preview.getByRole("img");
+  await expect(image).toBeVisible();
+  await expect
+    .poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth))
+    .toBeGreaterThan(0);
+  expect(
+    await preview.evaluate((node) => node.scrollHeight - node.clientHeight),
+  ).toBeLessThanOrEqual(1);
+  await preview.screenshot({ path: testInfo.outputPath("wide-python-frame.png") });
   await page.getByRole("button", { name: "交付", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "导出动画", exact: true }),
