@@ -311,7 +311,7 @@ def test_capability_diagnostics_failure_is_unavailable(tmp_path, monkeypatch, fa
     import chromascript.prores as module
 
     monkeypatch.setattr(module.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(module.shutil, "which", lambda _: "/fake/ffmpeg")
+    monkeypatch.setattr(module, "tool_path", lambda _: "/fake/ffmpeg")
     monkeypatch.setattr(module, "prores_identity", lambda: failure)
     monkeypatch.setattr(module.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no codec")))
     original = getattr(Path, failure)

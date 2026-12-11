@@ -372,7 +372,7 @@ def test_stream_limits_and_preserved_paid_source(project, cloud, monkeypatch):
 
 
 def test_http_mcp_cli_music_parity(tmp_path, cloud, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("Music transports")["project"]["id"]
     args = {
@@ -390,10 +390,6 @@ def test_http_mcp_cli_music_parity(tmp_path, cloud, monkeypatch):
         )
         assert response.status_code == 200, response.text
         aid = response.json()["asset"]["id"]
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

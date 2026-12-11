@@ -26,6 +26,7 @@ from .images import file_hash
 from .models import Artifact, Model, RenderSettings
 from .operations import operation
 from .store import Store, canonical, identifier, now
+from .tools import require_tool
 
 RATE = 48_000
 CHANNELS = 2
@@ -402,9 +403,7 @@ def run_audio_process(args: list[str], timeout: int) -> subprocess.CompletedProc
 
 def measure_loudness(path: Path) -> dict[str, Any]:
     """Measure the finished PCM file without normalizing or modifying its samples."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise ChromaError("ffmpeg_unavailable", "FFmpeg is required for loudness measurement")
+    ffmpeg = require_tool("ffmpeg", "ffmpeg_unavailable", "FFmpeg is required for loudness measurement")
     result = run_audio_process(
         [
             ffmpeg, "-v", "info", "-nostats", "-nostdin",
@@ -569,9 +568,7 @@ class AudioOperations:
                     raise ChromaError("audio_input", "Invalid base64 audio") from exc
             if source.stat().st_size > MAX_INPUT_BYTES:
                 raise ChromaError("audio_input", "Audio input exceeds 128 MiB")
-            executable = shutil.which("ffmpeg")
-            if not executable:
-                raise ChromaError("ffmpeg_unavailable", "FFmpeg is required to import audio")
+            executable = require_tool("ffmpeg", "ffmpeg_unavailable", "FFmpeg is required to import audio")
             output = Path(temp) / "decoded.wav"
             # Restrict demuxers/protocols: an imported playlist must never fetch
             # network assets or other local files. Formats are decoded, not trusted by suffix.
@@ -613,7 +610,7 @@ class AudioOperations:
             # normalized PCM bit depth is never presented as source precision.
             source_probe = run_audio_process(
                 [
-                    "ffprobe",
+                    require_tool("ffprobe"),
                     "-v",
                     "error",
                     "-protocol_whitelist",

@@ -13,7 +13,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from chromascript import motion_output_preview, motion_render, motion_sdr_worker, motion_worker
+from chromascript import motion_render, motion_sdr_worker, motion_worker
 from chromascript.errors import ChromaError
 from chromascript.exports import motion_bundle
 from chromascript.images import read_image
@@ -192,10 +192,9 @@ def test_webkit_export_and_output_preview_share_time_samples(tmp_path, monkeypat
 
 @pytest.mark.integration
 @pytest.mark.parametrize("samples", [1, 4, 8])
-def test_webkit_remotion_preserves_original_composition_and_matches_preview(tmp_path, monkeypatch, samples):
+def test_webkit_remotion_preserves_original_composition_and_matches_preview(tmp_path, monkeypatch, samples, sdr_driver):
     driver = Path(__file__).resolve().parents[1] / "frontend/tests/sdr-export-runner.mjs"
-    monkeypatch.setattr(motion_sdr_worker, "RUNTIME", driver)
-    monkeypatch.setattr(motion_output_preview, "SDR_RUNTIME", driver)
+    sdr_driver(driver)
     service = Service(tmp_path / "workspace")
     project = service.create_project("SDR sampling")["project"]["id"]
     spec = MotionSpec(engine="remotion-sdr-v1", width=16, height=8, frames=6, fps={"numerator": 60}, code='''

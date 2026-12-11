@@ -7,7 +7,6 @@ import hashlib
 import ipaddress
 import json
 import math
-import shutil
 import tempfile
 import threading
 import wave
@@ -33,6 +32,7 @@ from .images import file_hash
 from .models import Artifact, Model
 from .operations import operation
 from .store import Store, canonical, identifier, now
+from .tools import require_tool
 
 MAX_REVIEW_SECONDS = 30
 MAX_RESPONSE_BYTES = 1024**2
@@ -309,9 +309,7 @@ def prepare_clip(
         "loudness": measure_loudness(clip),
         "measurement_scope": "Selected source PCM clip only, including FFmpeg ebur128 loudness/true peak; full-scale samples are not proof of clipping; measurements are not delivery certification",
     }
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise ChromaError("ffmpeg_unavailable", "FFmpeg is required to prepare model audio")
+    ffmpeg = require_tool("ffmpeg", "ffmpeg_unavailable", "FFmpeg is required to prepare model audio")
     listening = directory / "listening.wav"
     result = run_audio_process(
         [

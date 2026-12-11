@@ -1,3 +1,5 @@
+import { GltfImportDialog } from "./GltfImportDialog";
+import { gltfBlockReason } from "./desktopDrop";
 import { createPortal } from "react-dom";
 import { MotionOutputReview } from "./MotionOutputReview";
 import { JobElapsed } from "./JobElapsed";
@@ -16,7 +18,7 @@ import {
   useImperativeHandle,
   type Ref,
 } from "react";
-import { Copy, Download, Film, Square } from "lucide-react";
+import { Box, Copy, Download, Film, Square } from "lucide-react";
 import { ApiError, artifactUrl, call, connect } from "./api";
 import { observeJobs } from "./jobEvents";
 import {
@@ -73,8 +75,11 @@ export type MotionSession = {
   canSave: boolean;
   error: string;
   engine?: MotionSpec["engine"];
+  sourceColorSpace?: MotionSourceSpace;
+  gltf: { eligible: boolean; block: string | null };
 };
 export type MotionWorkbenchHandle = {
+  openGltfImport: (path?: string) => void;
   refresh: () => void;
   save: () => void;
   open: (id: string, onOpened?: () => void) => void;
@@ -273,6 +278,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const [jobListError, setJobListError] = useState("");
   const [jobDetailError, setJobDetailError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  // Capture the revision when the user opens the dialog. Polling must not
+  // silently substitute a newer asset revision under an open confirmation.
+  const [gltfTarget, setGltfTarget] = useState<{ saved: MotionReply; path: string } | null>(null);
   const [reviewTarget, setReviewTarget] = useState<MotionReply | null>(null);
   const [reviewer, setReviewer] = useState("");
   const [reviewNotes, setReviewNotes] = useState("");
@@ -307,7 +315,8 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const savedId = saved?.record.id;
 
   useEffect(() => {
-    if (!active || !savedId || pending || composing || syncPaused) return;
+    if (!active || !savedId || pending || composing || syncPaused || gltfTarget)
+      return;
     let stopped = false;
     let reading = false;
     let halted = false;
@@ -417,7 +426,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [active, savedId, projectId, pending, composing, syncPaused, refresh]);
+  }, [active, savedId, projectId, pending, composing, syncPaused, refresh, gltfTarget]);
 
   const run = useCallback(
     async <T,>(
@@ -477,6 +486,63 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     };
   }, [refresh, onTemplates]);
 
+  const gltfContext = {
+    page: step,
+    tab: "workspace",
+    family: "motion",
+    record: !!saved,
+    engine: draft?.engine,
+    sourceColorSpace: draft?.source_color_space,
+    dirty: false,
+    pending: false,
+  } as const;
+  // The dialog's own in-flight import must not block its submit; track it as
+  // state rather than matching the localized pending label.
+  const [importingGltf, setImportingGltf] = useState(false);
+  const gltfEligible = !gltfBlockReason(gltfContext);
+  const gltfBlock = gltfBlockReason({
+    ...gltfContext,
+    dirty,
+    pending: !!pending || composing,
+  });
+  function openGltfImport(path = "") {
+    if (gltfBlock) {
+      setError(gltfBlock);
+      return;
+    }
+    if (saved) setGltfTarget({ saved, path });
+  }
+  async function importGltf(name: string, path: string) {
+    if (!gltfTarget) return;
+    // A concurrent read/save owns the lock: surface it in the dialog's Notice
+    // instead of returning silently, so the user knows the import never ran.
+    if (busy.current) throw new Error("作品正在保存或读取，请稍后再试。");
+    busy.current = true;
+    setImportingGltf(true);
+    setPending("正在导入模型");
+    try {
+      const reply = await call<MotionReply>("import_motion_gltf", {
+        scene_id: gltfTarget.saved.record.id,
+        expected_revision_id: gltfTarget.saved.revision_id,
+        name,
+        path,
+      });
+      select(reply);
+      setGltfTarget(null);
+      setRefresh((n) => n + 1);
+      setStatus(`已导入模型「${name}」，作品已保存为新修订。`);
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.code === "revision_conflict") {
+        setConflict(true);
+        throw new Error("作品已在别处修改。请先读取最新版本，再导入模型。");
+      }
+      throw cause;
+    } finally {
+      busy.current = false;
+      setImportingGltf(false);
+      setPending("");
+    }
+  }
   useEffect(() => {
     onSessionChange({
       error: error || loadError,
@@ -485,6 +551,8 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       pending,
       canSave: dirty && !!valid.spec && !pending && !composing,
       engine: draft?.engine,
+      sourceColorSpace: draft?.source_color_space,
+      gltf: { eligible: gltfEligible, block: gltfBlock },
     });
   }, [
     saved,
@@ -493,6 +561,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     composing,
     valid.spec,
     draft?.engine,
+    draft?.source_color_space,
+    gltfBlock,
+    gltfEligible,
     error,
     loadError,
     onSessionChange,
@@ -504,6 +575,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     draftRef.current = null;
     setSaved(null);
     setDraft(null);
+    setGltfTarget(null);
     setFilePath("");
     setLayerIndex(null);
     setJobPage(0);
@@ -520,6 +592,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   }, [projectId]);
 
   useImperativeHandle(ref, () => ({
+    openGltfImport,
     refresh: () => {
       setSyncPaused(false);
       setRefresh((old) => old + 1);
@@ -930,6 +1003,8 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         onCompositionStartCapture={() => compose(true)}
         onCompositionEndCapture={() => compose(false)}
       >
+        {gltfTarget && <GltfImportDialog initialPath={gltfTarget.path} assets={gltfTarget.saved.scene.assets ?? {}}
+          block={importingGltf ? null : gltfBlock} onClose={() => setGltfTarget(null)} onImport={importGltf} />}
         {active && (
           <Toast text={pending ? pending + "…" : status} pending={!!pending} />
         )}
@@ -1044,6 +1119,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                   />
                 ) : (
                   <MotionPreview
+                    command={active && step === "preview"}
                     projectId={projectId}
                     spec={valid.spec}
                     sceneId={saved!.record.id}
@@ -1140,6 +1216,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                         )}
                       </div>
                     )}
+                    {draft.engine !== "python-float-v1" && <Button disabled={!!pending || composing} onClick={() => openGltfImport()}><Box size={14} />导入 glTF 模型…</Button>}
                     <MotionSourceFiles
                       key={`${saved!.record.id}:${editingLayer ?? "native"}`}
                       engine={draft.engine}

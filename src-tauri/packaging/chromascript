@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+launcher=$0
+while [ -L "$launcher" ]; do
+    target=$(readlink "$launcher")
+    case "$target" in
+        /*) launcher=$target ;;
+        *) launcher=$(dirname "$launcher")/$target ;;
+    esac
+done
+CHROMASCRIPT_RESOURCES=$(CDPATH= cd -P "$(dirname "$launcher")/.." && pwd)
+export CHROMASCRIPT_RESOURCES PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
+# Isolated CPython ignores PYTHON* itself. -B also protects a writable, unsigned bundle.
+exec "$CHROMASCRIPT_RESOURCES/python/bin/python3" -I -B -m chromascript.cli "$@"

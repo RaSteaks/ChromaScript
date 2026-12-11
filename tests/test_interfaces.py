@@ -14,7 +14,7 @@ from chromascript.operations import REGISTRY
 
 
 def test_http_shared_contract_and_access(tmp_path: Path):
-    with TestClient(create_app(tmp_path / "workspace"), base_url="http://127.0.0.1:8765") as client:
+    with TestClient(create_app(tmp_path / "workspace", browser_access=True), base_url="http://127.0.0.1:8765") as client:
         session = client.get("/api/session").json()
         headers = {"Authorization": "Bearer " + session["token"]}
         assert client.post("/api/operations/list_templates", json={}).status_code == 401
@@ -165,7 +165,7 @@ def test_mcp_schema_resources_prompts(tmp_path: Path):
 
 @pytest.mark.parametrize("operation", ["save_delivery_preset", "import_delivery_preset"])
 def test_http_legacy_presets_reject_unmarked_exr_display_encoding(tmp_path: Path, operation):
-    app = create_app(tmp_path / "workspace")
+    app = create_app(tmp_path / "workspace", browser_access=True)
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         session = client.get("/api/session").json()
         response = client.post(
@@ -191,8 +191,8 @@ def test_http_legacy_presets_reject_unmarked_exr_display_encoding(tmp_path: Path
 
 
 def test_media_cookies_do_not_collide_between_local_ports(tmp_path):
-    first = create_app(tmp_path / "first", port=8765)
-    second = create_app(tmp_path / "second", port=8766)
+    first = create_app(tmp_path / "first", port=8765, browser_access=True)
+    second = create_app(tmp_path / "second", port=8766, browser_access=True)
     for app, value in [(first, "first"), (second, "second")]:
         store = app.state.service.store
         store.file("sample.txt").write_text(value)
@@ -224,7 +224,7 @@ def test_mcp_animation_submission_is_visible_in_http_queue(tmp_path, monkeypatch
     monkeypatch.setattr("chromascript.motion.motion_environment", lambda: {"render_available": True})
     monkeypatch.setattr("chromascript.motion.motion_identity", lambda: {"test_runtime": 1})
     root = tmp_path / "workspace"
-    app = create_app(root)
+    app = create_app(root, browser_access=True)
     async_client = httpx.AsyncClient
     monkeypatch.setattr(
         "chromascript.mcp_server.httpx.AsyncClient",
@@ -290,7 +290,7 @@ def test_mcp_animation_submission_is_visible_in_http_queue(tmp_path, monkeypatch
 
 
 def test_job_notification_transport_requires_authentication(tmp_path):
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(tmp_path, browser_access=True)) as client:
         assert client.get("/api/job-events").status_code == 401
         assert client.post("/api/job-events", json={"job_id": "absent"}).status_code == 401
         token = client.get("/api/session").json()["token"]

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import platform
-import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -38,10 +36,8 @@ from .presets import builtins
 from .prores import intermediate_preset, prores_capability, prores_hq_capability
 from .store import Store, canonical, identifier, now
 from .subtitles import freeze_subtitles
+from .tools import motion_command, motion_runtime_root, require_tool, tool_path
 
-FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
-RUNTIME = FRONTEND / "motion" / "runtime.mjs"
-SDR_RUNTIME = FRONTEND / "motion" / "sdr-runtime.mjs"
 MotionEngine = Literal["three-float-v1", "remotion-sdr-v1", "python-float-v1"]
 IMPORTS = ["three", "chromascript:assets"]
 
@@ -306,19 +302,17 @@ export default function createScene({width, height}: {width:number; height:numbe
     }
 
 
-def browser_executable() -> str | None:
-    candidates = [
-        os.environ.get("CHROMASCRIPT_CHROME", ""),
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        shutil.which("chromium") or "",
-        shutil.which("google-chrome") or "",
-    ]
-    return next((p for p in candidates if p and Path(p).is_file()), None)
+def browser_executable() -> str:
+    # Passing None lets Remotion fetch a browser. Every rendering mode requires
+    # an executable here; preview compilation only needs Node and local packages.
+    return require_tool("chrome", "motion_unavailable", "找不到本地动画渲染浏览器。")
 
 
-def motion_environment() -> dict[str, Any]:
+def motion_environment(*, inspect_chrome: bool = True) -> dict[str, Any]:
     packages: dict[str, str | None] = {}
+    runtime = tool_path("motion_runtime")
+    node = tool_path("node")
+    browser = tool_path("chrome") if inspect_chrome else None
     for name in [
         "remotion",
         "@remotion/renderer",
@@ -332,16 +326,14 @@ def motion_environment() -> dict[str, Any]:
         "@remotion/three",
         "@react-three/fiber",
     ]:
-        path = FRONTEND / "node_modules" / name / "package.json"
-        packages[name] = json.loads(path.read_text())["version"] if path.is_file() else None
+        path = Path(runtime) / "node_modules" / name / "package.json" if runtime else None
+        packages[name] = json.loads(path.read_text())["version"] if path and path.is_file() else None
     return {
-        "node": shutil.which("node"),
-        "browser": browser_executable(),
+        "node": node,
+        "browser": browser,
         "packages": packages,
-        "preview_available": bool(shutil.which("node") and all(packages.values())),
-        "render_available": bool(
-            shutil.which("node") and all(packages.values()) and browser_executable()
-        ),
+        "preview_available": bool(node and all(packages.values())),
+        "render_available": bool(node and all(packages.values()) and browser),
         "imports": IMPORTS,
         "source_modules": {
             "field": "files", "max_files": 128, "max_total_characters": 2_000_000,
@@ -426,28 +418,46 @@ def motion_environment() -> dict[str, Any]:
     }
 
 
+def require_motion_renderer(engines: set[str]) -> None:
+    browser_engines = engines & {"three-float-v1", "remotion-sdr-v1"}
+    if not browser_engines:
+        return
+    from . import motion_render
+
+    # The alternate capture protocol covers float frames and GPU video packets.
+    # SDR compositions still use their own Remotion renderer.
+    if browser_engines == {"three-float-v1"} and motion_render.RUNTIME is not None:
+        available = motion_environment(inspect_chrome=False)["preview_available"]
+    else:
+        available = motion_environment()["render_available"]
+    if available:
+        return
+    raise ChromaError("motion_unavailable", "浏览器作品需要本地动画依赖和渲染浏览器。")
+
+
 def motion_identity() -> dict[str, Any]:
     digest = hashlib.sha256()
+    runtime = motion_runtime_root()
     for path in [
-        RUNTIME,
-        SDR_RUNTIME,
-        FRONTEND / "motion" / "preview.tsx",
-        FRONTEND / "motion" / "time-sampling.mjs",
-        FRONTEND / "motion" / "sdr-sampling.mjs",
+        runtime / "motion" / "runtime.mjs",
+        runtime / "motion" / "sdr-runtime.mjs",
+        runtime / "motion" / "preview.tsx",
+        runtime / "motion" / "time-sampling.mjs",
+        runtime / "motion" / "sdr-sampling.mjs",
         Path(__file__).with_name("motion_timing.py"),
         Path(__file__).with_name("motion_sdr_sampling.py"),
         Path(__file__).with_name("motion_output_preview.py"),
         Path(__file__).with_name("motion_sdr_worker.py"),
-        FRONTEND / "motion" / "float-runtime.mjs",
-        FRONTEND / "motion" / "float-transport.mjs",
-        FRONTEND / "motion" / "video-capture.mjs",
-        FRONTEND / "motion" / "video-transport.mjs",
-        FRONTEND / "motion" / "video-protocol.mjs",
-        FRONTEND / "motion" / "hdr-preview.mjs",
-        FRONTEND / "motion" / "hdr-capture.mjs",
-        FRONTEND / "motion" / "source-color.mjs",
-        FRONTEND / "motion" / "source-modules.mjs",
-        FRONTEND / "motion" / "assets.mjs",
+        runtime / "motion" / "float-runtime.mjs",
+        runtime / "motion" / "float-transport.mjs",
+        runtime / "motion" / "video-capture.mjs",
+        runtime / "motion" / "video-transport.mjs",
+        runtime / "motion" / "video-protocol.mjs",
+        runtime / "motion" / "hdr-preview.mjs",
+        runtime / "motion" / "hdr-capture.mjs",
+        runtime / "motion" / "source-color.mjs",
+        runtime / "motion" / "source-modules.mjs",
+        runtime / "motion" / "assets.mjs",
         Path(__file__).with_name("motion_sources.py"),
         Path(__file__).with_name("motion_assets.py"),
         Path(__file__).with_name("motion_color.py"),
@@ -456,7 +466,7 @@ def motion_identity() -> dict[str, Any]:
         # reject queued/retried jobs rather than silently change frozen delivery.
         Path(__file__).with_name("presets.py"),
         Path(__file__).with_name("color.py"),
-        FRONTEND / "package-lock.json",
+        runtime / "package-lock.json",
         Path(__file__),
         Path(__file__).with_name("motion_worker.py"),
         Path(__file__).with_name("motion_render.py"),
@@ -479,17 +489,26 @@ def motion_identity() -> dict[str, Any]:
         Path(__file__).with_name("motion_sampling.py"),
     ]:
         digest.update(path.read_bytes())
-    env = motion_environment()
+    from . import motion_render
+
+    if motion_render.RUNTIME is None:
+        env = motion_environment()
+    else:
+        # Benchmarks must freeze the actual capture driver, even on a host
+        # without Chrome. Spawned producers inherit that same override.
+        digest.update(motion_render.RUNTIME.read_bytes())
+        env = motion_environment(inspect_chrome=False)
     browser = env["browser"]
     # The lock file cannot freeze system executables. A retry must not publish
     # new pixels/bitstreams under an old Node/FFmpeg identity after an upgrade.
     executables: dict[str, str | None] = {}
     for name, flag in (("node", "--version"), ("ffmpeg", "-version")):
-        executable = shutil.which(name)
+        executable = tool_path(name)
         if executable:
             try:
                 build = subprocess.run(
-                    [executable, flag], capture_output=True, text=True, timeout=5
+                    [executable, flag], cwd=runtime if name == "node" else None,
+                    capture_output=True, text=True, timeout=5
                 )
                 executables[name] = (build.stdout or build.stderr).splitlines()[0]
             except (OSError, subprocess.TimeoutExpired, IndexError):
@@ -520,22 +539,17 @@ def compile_preview(
     env = motion_environment()
     if not env["preview_available"]:
         raise ChromaError("motion_unavailable", "动画依赖未安装，请运行 ./install.sh 后重试。")
+    runtime = motion_runtime_root()
+    spec = MotionSpec.model_validate_json(payload)
+    script = "sdr-runtime.mjs" if spec.engine == "remotion-sdr-v1" else "runtime.mjs"
     try:
         result = subprocess.run(
-            [
-                env["node"],
-                str(
-                    SDR_RUNTIME
-                    if json.loads(payload).get("engine") == "remotion-sdr-v1"
-                    else RUNTIME
-                ),
-                "preview",
-            ],
-            input=canonical({"spec": json.loads(payload), "display": MotionSpec.model_validate_json(payload).display(hdr_preview),
+            motion_command(runtime, script, "preview"),
+            input=canonical({"spec": json.loads(payload), "display": spec.display(hdr_preview),
                              "hdr_preview": hdr_preview}),
             capture_output=True,
             text=True,
-            cwd=FRONTEND,
+            cwd=runtime,
             timeout=45,
         )
     except subprocess.TimeoutExpired as exc:
@@ -1028,11 +1042,7 @@ class MotionOperations:
             )
         if not 1 <= len(idempotency_key) <= 200:
             raise ChromaError("idempotency_key", "Supply a key of 1..200 characters")
-        if spec.engine != "python-float-v1" and not motion_environment()["render_available"]:
-            raise ChromaError(
-                "motion_unavailable",
-                "本地浮点渲染需要动画依赖和 Chrome；请运行 ./install.sh 并安装 Chrome。",
-            )
+        require_motion_renderer({spec.engine})
         output = resolve_motion_output(spec.engine, output)
         time_plan = motion_time_plan(spec.settings(), output)
         settings = time_plan.settings(spec.settings())

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import platform
-import shutil
 import subprocess
 import tempfile
 from functools import lru_cache
@@ -16,11 +15,12 @@ import numpy as np
 from .encoding import check_probe, encode
 from .errors import ChromaError
 from .models import DeliveryPreset, MotionRate, MotionRenderSettings
+from .tools import require_tool, tool_path
 from .video_transport import VideoFrame, VideoPixelFormat
 
 
 def hardware_probe(preset: DeliveryPreset, settings: MotionRenderSettings, speed: str) -> dict[str, Any]:
-    executable = shutil.which("ffmpeg")
+    executable = tool_path("ffmpeg")
     if not executable or platform.system() != "Darwin":
         return {"available": False, "reason": "本机不支持 Apple VideoToolbox 硬件编码。"}
     stat = Path(executable).stat()
@@ -58,7 +58,7 @@ def _probe(identity: str, preset_json: str, width: int, height: int, numerator: 
             raise ChromaError("video_hardware", "; ".join(checked["issues"]))
         if preset.color.output == "HLG":
             decoded = subprocess.run([
-                "ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+                require_tool("ffmpeg"), "-v", "error", "-i", str(path), "-frames:v", "1",
                 "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "pipe:1",
             ], capture_output=True, check=True, timeout=30).stdout
             if np.frombuffer(decoded, "<u2")[:width * height].max() <= 980:

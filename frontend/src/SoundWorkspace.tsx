@@ -91,11 +91,15 @@ function Choice<T extends string>({
  * and reviewers, not whichever candidate/form happens to be visible. */
 export function SoundWorkspace({
   projectId,
+  audioRefresh = 0,
+  onAudioImported,
   active,
   work,
   onDirty,
 }: {
   projectId: string;
+  audioRefresh?: number;
+  onAudioImported?: () => void;
   active: boolean;
   work: Work | null;
   onDirty: (dirty: boolean) => void;
@@ -1109,6 +1113,8 @@ export function SoundWorkspace({
       </div>
       <div hidden={tab === "auditions"}>
         <ProjectAudio
+          refresh={audioRefresh}
+          onImported={onAudioImported}
           projectId={projectId}
           embedded
           section={tab === "assets" ? "assets" : "timeline"}
@@ -1262,6 +1268,7 @@ export function SoundWorkspace({
       </Modal>
       {create && (
         <CreateAudition
+          audioRefresh={audioRefresh}
           projectId={projectId}
           work={work}
           onClose={() => setCreate(false)}
@@ -1284,11 +1291,13 @@ export function SoundWorkspace({
 /** Creation is atomic and retryable; the same key survives an uncertain reply. */
 function CreateAudition({
   projectId,
+  audioRefresh,
   work,
   onClose,
   onCreated,
 }: {
   projectId: string;
+  audioRefresh: number;
   work: Work | null;
   onClose: () => void;
   onCreated: (round: Audition) => void;
@@ -1342,7 +1351,7 @@ function CreateAudition({
         }
       });
     return () => abort.abort();
-  }, [projectId, work, retry]);
+  }, [projectId, work, retry, audioRefresh]);
   async function create() {
     if (busy.current) return;
     busy.current = true;

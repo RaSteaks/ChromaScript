@@ -1,0 +1,11 @@
+{
+  "identifier": "local",
+  "description": "自带启动页的服务管理与标题栏",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen", "core:event:allow-unlisten",
+    "core:window:allow-start-dragging", "core:window:allow-internal-toggle-maximize",
+    "allow-desktop-info", "allow-desktop-service-status", "allow-desktop-retry-service",
+    "allow-desktop-open-logs", "allow-desktop-quit"
+  ]
+}

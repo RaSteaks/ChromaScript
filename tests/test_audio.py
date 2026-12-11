@@ -232,14 +232,10 @@ def test_mcp_audio_calls_use_shared_daemon(tmp_path, monkeypatch):
     from chromascript.api import create_app
     from chromascript.mcp_server import create_mcp
 
-    web = create_app(tmp_path)
+    web = create_app(tmp_path, browser_access=True)
     with TestClient(web) as http:
-        session = http.get("/api/session").json()
+        http.get("/api/session")  # The separate media request below uses its HttpOnly cookie.
         real_client = httpx.AsyncClient
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda root: {"url": "http://testserver", "token": session["token"]},
-        )
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",
             lambda **kw: real_client(transport=httpx.ASGITransport(app=web), **kw),

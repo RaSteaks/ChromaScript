@@ -37,6 +37,7 @@ from .motion_timing import motion_time_plan
 from .operations import operation
 from .prores import hq_hardware_preset, prores_capability, prores_hq_capability, prores_identity
 from .store import Store, canonical, identifier, now
+from .tools import require_tool
 
 
 def content_identity(spec: MotionSpec, output: MotionOutput) -> str:
@@ -56,7 +57,7 @@ def sample_indices(frames: int) -> list[int]:
 def movie_measurements(path: Path, count: int, on_process: Any = None) -> dict[str, Any]:
     """Count actual packets and scale sample-table arrays separately from headers."""
     process = subprocess.Popen([
-        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_packets",
+        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0", "-show_packets",
         "-show_entries", "packet=size", "-of", "json", str(path),
     ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if on_process:

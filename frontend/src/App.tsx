@@ -1,3 +1,10 @@
+import { isDesktop, pickFiles, useDesktopEvent } from "./desktop";
+import type { DesktopEvents } from "./desktopTypes";
+import { editHistory, useCommand, useDesktopCommandBridge } from "./commands";
+import { audioPicker, gltfPicker, gltfPageHint, planDrop, type DropPlan } from "./desktopDrop";
+import { DropOverlay } from "./DropOverlay";
+import { importAudioFiles } from "./ProjectAudio";
+import { ServiceStrip, useServiceRecovery } from "./ServiceStrip";
 import { useMotionCatalog } from "./motionCatalog";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { AgentQueue, useProjectFeedback } from "./AgentQueue";
@@ -82,6 +89,8 @@ import type {
   Template,
 } from "./types";
 
+const DESKTOP = isDesktop();
+const dragRegion = DESKTOP ? { "data-tauri-drag-region": "" } : {};
 const STATUS: Record<string, string> = {
   queued: "排队中",
   running: "运行中",
@@ -131,6 +140,7 @@ export default function App() {
     dirty: false,
     pending: "",
     canSave: false,
+    gltf: { eligible: false, block: gltfPageHint },
     error: "",
   });
   const [motionTemplates, setMotionTemplates] = useState<MotionTemplate[]>([]);
@@ -1076,6 +1086,149 @@ export default function App() {
   const currentName =
     family === "wgsl" ? draft?.name : motionSession.record?.name;
   const hasDrafts = dirty || motionSession.dirty || sequenceDirty || soundDirty;
+  useDesktopCommandBridge(hasDrafts);
+  const pageChecked = (page: WorkflowStep) => ({
+    checked: tab === "workspace" && step === page,
+  });
+  useCommand("view.page.works", () => navigate("scene"), pageChecked("scene"));
+  useCommand("view.page.edit", () => navigate("edit"), pageChecked("edit"));
+  useCommand(
+    "view.page.code",
+    () => navigate("preview"),
+    pageChecked("preview"),
+  );
+  useCommand("view.page.sound", () => navigate("sound"), pageChecked("sound"));
+  useCommand(
+    "view.page.delivery",
+    () => navigate("delivery"),
+    pageChecked("delivery"),
+  );
+  useCommand("view.page.jobs", () => navigate("jobs"), pageChecked("jobs"));
+  useCommand("help.shortcuts", () => setShortcuts(true));
+  useCommand("help.mcp", () => setTab("mcp"), { checked: tab === "mcp" });
+  useCommand("edit.undo", () => editHistory("undo"));
+  useCommand("edit.redo", () => editHistory("redo"));
+  const codePage = tab === "workspace" && step === "preview";
+  const saveCurrent = () =>
+    family === "wgsl" ? void saveScene() : motionEditor.current?.save();
+  useCommand("file.save", saveCurrent, {
+    when: codePage,
+    enabled: family === "wgsl" ? dirty && !pending : motionSession.canSave,
+  });
+
+  const [audioRefresh, setAudioRefresh] = useState(0);
+  const [dragPlan, setDragPlan] = useState<DropPlan | null>(null);
+  const [notice, setNotice] = useState<
+    (DesktopEvents["desktop:notice"] & { n: number }) | null
+  >(null);
+  const motionCode = codePage && family === "motion";
+  const gltfBlock = motionCode ? motionSession.gltf.block : gltfPageHint;
+  async function importAudioPaths(paths?: string[]) {
+    if (!projectId) return;
+    if (busy.current || sharedBusy) {
+      // A Finder drop carries paths the user cannot re-select from a dialog;
+      // never discard it silently when the lock is held before `pending` renders.
+      if (paths) setError("当前操作进行中，请稍后再导入文件。");
+      return;
+    }
+    // Hold the same lock through the picker and FFmpeg imports so the project
+    // cannot be replaced half-way through a native multi-file operation.
+    busy.current = true;
+    setPending("选择音频文件");
+    try {
+      const selected = paths ?? (await pickFiles(audioPicker));
+      if (!selected?.length) return;
+      const result = await importAudioFiles(projectId, selected, setPending);
+      if (result.status) {
+        setAudioRefresh((n) => n + 1);
+        setStatus(result.status);
+      }
+      setError(result.error);
+      if (result.offline) setOffline(true);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      busy.current = false;
+      setPending("");
+    }
+  }
+  useCommand("file.importAudio", () => void importAudioPaths(), {
+    enabled: !!projectId && !sharedBusy,
+  });
+  useCommand(
+    "file.importGltf",
+    async () => {
+      if (gltfBlock) {
+        setError(gltfBlock);
+        return;
+      }
+      if (busy.current) return;
+      busy.current = true;
+      setPending("选择 glTF 模型");
+      try {
+        const paths = await pickFiles(gltfPicker);
+        if (paths?.[0]) motionEditor.current?.openGltfImport(paths[0]);
+      } catch (e) {
+        setError(errorText(e));
+      } finally {
+        busy.current = false;
+        setPending("");
+      }
+    },
+    { enabled: motionCode && motionSession.gltf.eligible && !pending },
+  );
+  function dropContext() {
+    return {
+      projectId,
+      gltfBlock,
+      modalOpen: !!document.querySelector("dialog[open]"),
+    };
+  }
+  useDesktopEvent("desktop:drag", (event) => {
+    if (event.kind === "enter")
+      setDragPlan(planDrop(event.paths, dropContext()));
+    if (event.kind === "leave") setDragPlan(null);
+  });
+  useDesktopEvent("desktop:drop", (event) => {
+    setDragPlan(null);
+    const plan = planDrop(event.paths, dropContext());
+    if (plan.kind === "reject") setError(plan.reason);
+    else if (sharedBusy) setError("当前操作进行中，请稍后再导入文件。");
+    else if (plan.kind === "audio") void importAudioPaths(plan.paths);
+    else motionEditor.current?.openGltfImport(plan.path);
+  });
+  useDesktopEvent("desktop:notice", (next) =>
+    setNotice((old) => ({ ...next, n: (old?.n ?? 0) + 1 })),
+  );
+  function refreshConnection() {
+    setOffline(false);
+    setConnectionEpoch((old) => old + 1);
+    motionEditor.current?.refresh();
+  }
+  const service = useServiceRecovery(() => {
+    refreshConnection();
+    setStatus("本地服务已重启，会话已恢复。");
+  });
+  const warning =
+    service.phase === "restarting" || service.phase === "recovering";
+  const disconnected =
+    service.phase === "failed" || service.phase === "recover_failed" || offline;
+  const engineText = {
+    failed: "服务已停止",
+    restarting: "服务重启中",
+    recovering: "正在恢复会话",
+    recover_failed: "服务未连接",
+    ready: offline
+      ? "服务未连接"
+      : caps
+        ? caps.gpu.backend_type + " · 本地"
+        : "连接中",
+  }[service.phase];
+  const reconnect = () =>
+    void run("重新连接", async () => {
+      await connect();
+      refreshConnection();
+    });
   // An animation-only project opens its latest work once per project visit.
   useEffect(() => {
     if (tab !== "workspace" || step !== "preview" || !projectId) return;
@@ -1144,8 +1297,8 @@ export default function App() {
         } as React.CSSProperties
       }
     >
-      <header className="topbar">
-        <h1 className="wordmark">ChromaScript</h1>
+      <header className="topbar" {...dragRegion}>
+        <h1 className="wordmark" {...dragRegion}>ChromaScript</h1>
         <MonitorLadder value={surround} onChange={setSurround} />
         <div className="project-switch">
           <select
@@ -1177,7 +1330,7 @@ export default function App() {
           step={tab === "workspace" ? step : undefined}
           onChange={navigate}
         />
-        <span className="shell-save state-chip" data-dirty={hasDrafts}>
+        <span className="shell-save state-chip" data-dirty={hasDrafts} {...dragRegion}>
           {hasDrafts ? "未保存" : "无未保存修改"}
         </span>
         <AgentQueue
@@ -1189,31 +1342,13 @@ export default function App() {
             setFeedbackTarget({ project: projectId, item });
           }}
         />
-        <span className="engine-state" title={caps?.gpu.device}>
-          <i className={"connection-dot" + (offline ? " offline" : "")} />
-          {offline
-            ? "服务未连接"
-            : caps
-              ? caps.gpu.backend_type + " · 本地"
-              : "连接中"}
+        <span className="engine-state" title={caps?.gpu.device} {...dragRegion}>
+          <i className={"connection-dot" + (warning ? " warning" : disconnected ? " offline" : "")} {...dragRegion} />
+          {engineText}
         </span>
-        {offline && (
-          <>
-            <Button
-              onClick={() =>
-                void run("重新连接", async () => {
-                  await connect();
-                  setOffline(false);
-                  setConnectionEpoch((old) => old + 1);
-                  motionEditor.current?.refresh();
-                })
-              }
-            >
-              <RefreshCw size={14} />
-              重新连接
-            </Button>
-          </>
-        )}
+        {offline && service.phase === "ready" && <Button className="topbar-reconnect" aria-label="重新连接" onClick={reconnect}>
+          <RefreshCw size={14} /><span className="topbar-reconnect-label">重新连接</span>
+        </Button>}
         <Button
           className="mcp-tab"
           aria-current={tab === "mcp" ? "page" : undefined}
@@ -1222,7 +1357,10 @@ export default function App() {
           MCP 接口
         </Button>
       </header>
+      <ServiceStrip {...service} />
       <div id="workspace-toasts" />
+      {notice && <Toast key={notice.n} text={notice.message} error={notice.kind === "error"} />}
+      <DropOverlay plan={dragPlan} projectName={projects.find((p) => p.id === projectId)?.name ?? ""} workName={currentName ?? ""} />
       <Toast text={error} error />
       <Toast text={jobSyncError} error />
       <Toast text={motionSession.error} error />
@@ -1328,11 +1466,7 @@ export default function App() {
                     ? !dirty || !!pending
                     : !motionSession.canSave
                 }
-                onClick={() =>
-                  family === "wgsl"
-                    ? void saveScene()
-                    : motionEditor.current?.save()
-                }
+                onClick={saveCurrent}
               >
                 <Save size={14} />
                 保存作品
@@ -1348,6 +1482,7 @@ export default function App() {
             // Mounted while hidden so sequence drafts survive stage changes.
             <div className="sequence-page" hidden={step !== "edit"}>
               <SequenceEditor
+                audioRefresh={audioRefresh}
                 catalog={catalog}
                 key={projectId}
                 projectId={projectId}
@@ -1421,6 +1556,8 @@ export default function App() {
               )}
             {projectId ? (
               <SoundWorkspace
+                audioRefresh={audioRefresh}
+                onAudioImported={() => setAudioRefresh((n) => n + 1)}
                 key={projectId}
                 projectId={projectId}
                 active={tab === "workspace" && step === "sound"}
@@ -1526,6 +1663,7 @@ export default function App() {
 
                     <div className="canvas-column">
                       <PreviewPanel
+                        command={codePage && family === "wgsl"}
                         label="场景预览"
                         toolbar={
                           <div className="preview-commandbar">

@@ -4,7 +4,7 @@
 
 **Create images with code. Preview, color-manage and deliver them on your own machine.**
 
-A procedural video workbench built on ACES 2.0 · One service behind the web UI, MCP and CLI · Fully local rendering
+A procedural video workbench built on ACES 2.0 · One local service for the desktop app, MCP and CLI · Fully local rendering
 
 ![Platform](https://img.shields.io/badge/platform-macOS-000000?logo=apple&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -15,6 +15,7 @@ A procedural video workbench built on ACES 2.0 · One service behind the web UI,
 **English** · [简体中文](README.md)
 
 [Features](#features) ·
+[Desktop app](#desktop-app) ·
 [Quick start](#quick-start) ·
 [Authoring](#authoring) ·
 [Color pipeline](#color-pipeline) ·
@@ -60,9 +61,32 @@ flowchart LR
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [DESIGN.md](DESIGN.md) and [UX-CONTRACT.md](UX-CONTRACT.md).
 
+## Desktop app
+
+Open `ChromaScript.app` on an Apple silicon Mac. The app includes Python, Node, headless Chrome for rendering, FFmpeg and ffprobe. The default workspace is `~/Library/Application Support/ChromaScript/workspace`. Choose **文件 → 打开工作区…** (File → Open Workspace) to use an existing directory in place.
+
+The app recognizes existing workspaces and asks before initializing an ordinary folder. If it finds a conflicting file such as an unrelated `server.json` or `state.sqlite3`, choose another directory. A running CLI service without editor assets can keep serving CLI and MCP clients. The launch screen offers to replace it with the bundled service.
+
+Run `scripts/build-app.sh` at the repository root to build the macOS arm64 app. The script outputs `build/ChromaScript.app` and a DMG in the same directory. Move the app to its intended location, then choose **帮助 → 安装命令行工具…** (Help → Install Command Line Tool) to create `~/.local/bin/chromascript`. Add `~/.local/bin` to PATH and run `chromascript call check_environment` to see the resolved tool paths and their sources.
+
+**帮助 → 拷贝 MCP 配置** (Help → Copy MCP Configuration) copies a configuration for the current installation. With the CLI installed, the configuration looks like the example below. Replace the example username with your macOS username.
+
+```json
+{
+  "mcpServers": {
+    "chromascript": {
+      "command": "/Users/your-name/.local/bin/chromascript",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+The CLI and MCP connect to or start the workspace service even when the app window is closed. App windows open a session using a single-use launch link. Opening the loopback address directly displays a prompt to open the app.
+
 ## Quick start
 
-### Requirements
+### Requirements for running from source
 
 | Dependency | Requirement |
 | --- | --- |
@@ -79,12 +103,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [DESIGN.md](DESIGN.md) and [UX
 cd /absolute/path/ChromaScript   # replace with your checkout path
 
 ./install.sh   # first install, and after every update: creates .venv, installs dependencies, builds the web app
-./start.sh     # everyday launch
+./start.sh --dev-browser-access  # allow a development browser to open the local UI
 ```
 
 Open [http://127.0.0.1:8765](http://127.0.0.1:8765), create a project and add a blank scene. Press `Ctrl+C` to stop the service.
 
-Optional `./start.sh` flags: `--workspace <path>` (data directory, default `workspace/`) and `--port <port>` (default `8765`).
+Use `--workspace <path>` to select a workspace or `--port <port>` to change the default port of 8765. With no workspace argument, the CLI checks `CHROMASCRIPT_WORKSPACE`, the desktop configuration, then the source checkout’s `workspace/`. An installed copy falls back to the default desktop workspace. The desktop configuration is stored at `~/Library/Application Support/ChromaScript/config.json`. Set `CHROMASCRIPT_CONFIG` to use another absolute path.
 
 ## Authoring
 
@@ -264,7 +288,7 @@ codex mcp add chromascript -- "$PWD/.venv/bin/chromascript" --workspace "$PWD/wo
 }
 ```
 
-The web app started by MCP always uses `http://127.0.0.1:8765`. Native MCP tools wrap their arguments as `{"request": {...}}`; HTTP and CLI arguments stay flat. After upgrading the code, restart the service and reconnect MCP.
+The service started by MCP accepts desktop sessions and authenticated local clients. It uses the saved port for the matching desktop workspace and defaults to 8765 for other workspaces. Native MCP tools wrap their arguments as `{"request": {...}}`; HTTP and CLI arguments stay flat. After upgrading the code, restart the service and reconnect MCP.
 
 While the service runs, read the calling conventions with `get_documentation(topic=...)` or the MCP resource `chromascript://docs/<topic>`. Topics: `scene`, `workflow`, `motion`, `motion-color`, `subtitles`, `audio`, `auditions`.
 
@@ -303,7 +327,7 @@ Use `.venv/bin/chromascript` from the repository root:
 
 ## Data and storage
 
-Data is stored in `workspace/` by default (ignored by Git). Each project has its own folder, where `project.sqlite3` is the source of truth for revisions and the other files are readable exports. `workspace/server.json` holds an access token; do not share it.
+The desktop workspace is described above. Source checkouts with no workspace configuration use the Git-ignored `workspace/` directory. Each project has its own folder, where `project.sqlite3` is the source of truth for revisions and the other files are readable exports. `workspace/server.json` holds an access token; do not share it.
 
 To back up, use `export_project_folder`, or stop the service and copy the whole project folder. Never copy just the SQLite file of a running service. Use `clone_project` for an independent copy.
 
@@ -339,9 +363,10 @@ npm --prefix frontend run build
 Web end-to-end tests use headless Playwright WebKit. Start a separate test workspace first:
 
 ```sh
-.venv/bin/chromascript --workspace /tmp/chromascript-test serve --port 8875
+test_dir="$(mktemp -d)"
+CHROMASCRIPT_CONFIG="$test_dir/config.json" .venv/bin/chromascript --workspace "$test_dir/workspace" serve --port 8876 --dev-browser-access
 # In another terminal:
-CHROMASCRIPT_URL=http://127.0.0.1:8875 npm --prefix frontend run test:e2e -- tests/live-preview.spec.ts
+CHROMASCRIPT_URL=http://127.0.0.1:8876 npm --prefix frontend run test:e2e -- tests/live-preview.spec.ts
 ```
 
 Export pipeline tests and benchmark:

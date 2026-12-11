@@ -53,7 +53,8 @@
     "sm": "8px",
     "md": "8px",
     "lg": "12px",
-    "xl": "16px"
+    "xl": "16px",
+    "titlebarInset": "80px"
   },
   "layers": {
     "preview": 600
@@ -116,7 +117,7 @@
 
 **Creative North Star: "色卡中性阶 · Neutral Ladder"**
 
-The surround is an instrument, not a theme. ChromaScript is a local Chinese procedural-picture workstation laid out as one fixed NLE shell: a 40px top bar and a viewport-height frame in which six pages (作品/剪辑/代码/声音/交付/任务) swap. The picture is the only expressive surface; every piece of chrome is a grey taken from the ColorChecker neutral row, so the chrome never biases a colour judgement.
+The surround is an instrument, not a theme. ChromaScript is a local Chinese procedural-picture workstation. Its macOS window has a 40px top bar that doubles as its title bar and a viewport-height frame in which six pages (作品/剪辑/代码/声音/交付/任务) swap. The picture is the only expressive surface; every piece of chrome is a grey taken from the ColorChecker neutral row, so the chrome never biases a colour judgement.
 
 Hue is a measurement, never decoration. It appears only as small square chart-patch swatches beside neutral text: engine identity, job/feedback state and the timeline playhead. Panels are flat, separated by 2px of exposed #1C1C1C ground, with square panel edges, compact 12px type and tabular mono figures. Original ACEScg values and display-rendered previews are always labelled as different things.
 
@@ -179,6 +180,8 @@ White 9.5 text on the well, panel and raised control measures 15.35:1, 11.21:1 a
 
 **Shell.** Desktop (≥901px) is a `100dvh` column with `overflow: hidden`: the 40px top bar (wordmark, monitor ladder, project select with folder action, page tabs, save-state chip, Agent queue trigger, engine status, MCP 接口), a page frame with fixed bottom-right notifications. The document never scrolls; each pane scrolls inside itself. 剪辑 opens by default; Shift+1…6 switch pages.
 
+**Desktop window.** The top bar reserves `spacing.titlebarInset` (80px) for the traffic lights at (14, 14). Full screen restores its normal padding. Dragging the bar, wordmark, save state or engine state moves the window. Double-clicking these regions zooms it. Interactive controls keep their pointer actions. At ≤1180px the wordmark becomes screen-reader-only. At ≤1080px a clean save state becomes screen-reader-only and reconnect uses a 28px icon. Dirty state stays visible. The macOS window has a 960px minimum width.
+
 **剪辑 (NLE).** Toolbar with 28px controls grouped by seams (save and revision, history, edit tools, zoom and fit, raster and rate, then 交付整片) above a three-column upper area: media pool (240px) | program monitor | clip inspector (340px), divided by 2px dark gaps with 6px splitter targets that persist locally. A matching horizontal splitter sits above the timeline, capped at `min(300px, 42vh)`. 56px video lanes carry visible, zoom-sampled sRGB filmstrips and an opaque label bar. Narrow clips retain the neutral body. Audio lanes keep their waveform; the footer opens 快捷键 help. The inspector scrolls clip properties, time and feedback history above the pinned composer.
 
 **交付.** Two panes: a target rail (`clamp(174px, 16vw, 240px)`; 整片序列 plus single works) and the selected delivery form. Desktop delivery fields use a label column (`minmax(62px, 8em)`) beside an 18rem control; the review footer stays in flow below the scrolling settings. Animation export keeps its two-column format | destination-and-budget layout.
@@ -235,6 +238,18 @@ Sub-chart lanes; clips are N3.5 bodies with an N5 outline and 2px corners. The s
 ### Notices
 Global messages stack at the bottom-right of the viewport. Status toasts disappear after four seconds of unpaused time. Hover or keyboard focus pauses the timer. Errors have a close button and stay visible until dismissed or resolved. Field validation stays with its control. The top bar owns the connection patch and reconnect action.
 
+### Service strip (desktop)
+A local service outage adds a 32px black 2 row between the top bar and the page. A 6px patch indicates restart or recovery (warning) and failure (danger). A bold title and muted sentence explain the state and draft retention. The strip offers retry, logs and quit where applicable. A native disclosure exposes the verbatim error and log path. Progress is polite, failure assertive, and focus stays in the editor.
+
+### Launch screen (desktop)
+The bundled `dist-shell/shell.html` uses a 40px empty drag region. At 28vh, the wordmark sits above a square black 2 panel up to 520px wide. The panel shows the phase, workspace and port. After ten seconds a log action appears. Failure focuses the title and offers retry, logs and quit. Incompatible and headless services offer explicit replacement. An editor that fails to mount returns to the launch screen with a retry action.
+
+### Drop overlay (desktop)
+Finder files cover the page below the top bar with an 80% sub-chart backdrop. A 2px white inset outline signals acceptance and a 1px N5 outline signals rejection. A centred black 2 panel names the files and destination or explains rejection. The overlay is hidden from assistive technology. Menu and button equivalents are available and toasts announce the outcome.
+
+### glTF import dialog
+On the code page, a shared Modal accepts a local glTF or GLB for a Linear Rec.709 Three.js or React SDR work. The editable mono path has a native file picker in the App. The asset-name field accepts `[A-Za-z0-9_-]{1,80}` and identifies replacements. Dependency limits sit beside the path. A successful import saves a revision. A conflict preserves both fields.
+
 ### Retained component rules
 - **PreviewPanel** (components.tsx) owns the shared expanded viewer: "大屏查看" expands the same mounted media and controls to the viewport on `layers.preview`; "退出大屏" and Escape restore the inline layout and return focus. It provides focus containment, inert siblings and scroll locking without reparenting iframes or audio. The picture is contained without cropping; transport rows keep intrinsic height (one desktop row ≤48px, two narrow rows), and optional guidance lives in a collapsed "预览说明".
 - **PreviewTimeline** shares play/pause, first/previous/next-frame and a native integer-frame slider; each adapter keeps its exact rational rate. No playback starts without Play, and hidden views stop.
@@ -246,7 +261,7 @@ Global messages stack at the bottom-right of the viewport. Status toasts disappe
 - **ColorWorkflow** is a collapsed read-only disclosure: generation is linear ACEScg/AP1, and the browser always shows the ACES 2.0 sRGB view, independent of delivery choices.
 - **DeliveryEditor / DeliveryDestination / ExportFolders / MotionStorageEstimate / MotionOutputReview** reuse Field, native selects, Button and Notice. Unavailable gamut/gamma/codec combinations stay visible but disabled with a reason, and only verified tag combinations are offered. Paths are mono and editable. Estimates never present a compressed size as known.
 - **JobElapsed** shows "用时 HH:MM:SS" in mono muted text (a dash while queued) as `role=timer` with `aria-live=off`.
-- **Shortcuts and motion.** The timeline footer and the global ? key open grouped keyboard help. Icon buttons show labelled hover/focus tooltips. Hover, press, popover, toast and new-revision feedback use 140ms ease-out. Reduced-motion mode removes these transitions.
+- **Shortcuts and motion.** The timeline footer and the global ? key open keyboard help generated from commandKeys.ts. The macOS menu delivers ⌘S, ⌘Z, ⇧⌘Z, ⌘K, ⌘=, ⌘− and ⌘1…6. Both ⌘1…6 and Shift+1…6 appear in App help. Icon buttons show labelled hover/focus tooltips. Hover, press, popover, toast and new-revision feedback use 140ms ease-out. Reduced-motion mode removes these transitions.
 - **Disclosures** use a 6px border-drawn chevron, never emoji or glyph arrows.
 
 ## Do's and Don'ts
@@ -258,6 +273,7 @@ Global messages stack at the bottom-right of the viewport. Status toasts disappe
 - **Do** label display-rendered previews by their transform and say where original ACEScg values live.
 - **Do** show actual measured values and verified format combinations; keep unavailable options visible with a reason.
 - **Do** keep visible 2px focus outlines, native selects and reduced-motion support.
+- **Do** scope title-bar rules to `html[data-desktop="macos"]` and place drag attributes only on noninteractive chrome.
 
 ### Don't:
 - **Don't** introduce a hue accent, tinted panel, gradient or coloured text in chrome; hue belongs to the picture and the patches.
@@ -265,3 +281,4 @@ Global messages stack at the bottom-right of the viewport. Status toasts disappe
 - **Don't** round panel edges or put shadows on anything but native modal dialogs.
 - **Don't** let the monitor ladder recolour controls, captions or measurements.
 - **Don't** present a display preview as original ACEScg data, or certify precision/codec support from names alone.
+- **Don't** tint, dim or blur the workstation when its window loses focus.

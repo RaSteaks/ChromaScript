@@ -74,6 +74,7 @@ from .thumbnails import (
     ThumbnailHeight,
     work_thumbnails,
 )
+from .tools import tool_report
 
 
 # Listening rounds share the registry but never own timeline mutations.
@@ -187,13 +188,16 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
 
     @operation("Inspect native runtime, GPU, disk, fixed OCIO configuration, and FFmpeg.")
     def check_environment(self) -> dict[str, Any]:
+        tools = tool_report()
+        ffmpeg = tools["ffmpeg"]["path"]
         return {
+            "tools": tools,
             "python": sys.version,
             "gpu": self.renderer.info,
             "disk": shutil.disk_usage(self.store.root)._asdict(),
             "ffmpeg": subprocess.run(
-                ["ffmpeg", "-version"], capture_output=True, text=True
-            ).stdout.splitlines()[0],
+                [ffmpeg, "-version"], capture_output=True, text=True, check=True
+            ).stdout.splitlines()[0] if ffmpeg else None,
             "color": color_info(),
             "workspace": str(self.store.root),
         }

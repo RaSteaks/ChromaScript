@@ -46,4 +46,4 @@ export PATH="$ROOT/.venv/bin:$PATH"
 .venv/bin/python -m pip install -e . --no-deps
 npm --prefix frontend ci --include=dev
 npm --prefix frontend run build
-echo "安装完成。运行 ./start.sh 启动 ChromaScript。"
+echo "安装完成。运行 ./start.sh 启动本地服务；源码浏览器调试使用 ./start.sh --dev-browser-access。"

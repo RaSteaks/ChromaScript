@@ -1,3 +1,4 @@
+import { isDesktop, relaunchSession } from "./desktop";
 /** Shared transport: tokens are in memory; mutations are never silently retried. */
 let token = "";
 /** Keep conflict codes available to editors while preserving existing Error messages. */
@@ -13,11 +14,33 @@ export async function connect(
   signal?: AbortSignal,
 ): Promise<{ workspace: string }> {
   // Reconnecting notification streams bound session discovery as well as data reads.
-  const response = await fetch("/api/session", { signal });
+  let response = await fetch("/api/session", { signal });
+  // Only session discovery is repeatable: exchange the restarted daemon's
+  // HttpOnly cookie in place, then read its new in-memory bearer once.
+  if (isDesktop() && response.status === 401) {
+    const body = await response.json().catch(() => null);
+    if (body?.error?.code === "desktop_session_required") {
+      await relaunchSession();
+      response = await fetch("/api/session", { signal });
+    }
+  }
   if (!response.ok) throw new Error("本地服务未连接，请启动服务后重试。");
   const session = await response.json();
   token = session.token;
   return session;
+}
+function checkSession(status: number, code?: string) {
+  if (status !== 401 || code !== "desktop_session_required") return;
+  token = "";
+  // Never replay the original operation. The user decides whether to retry it.
+  if (isDesktop())
+    void relaunchSession().catch((cause: unknown) =>
+      console.warn("会话恢复失败", cause),
+    );
+  throw new ApiError(
+    isDesktop() ? "与本地服务的会话已失效，正在恢复连接。请重试刚才的操作。" : "与本地服务的会话已失效，请从 ChromaScript App 打开。",
+    code,
+  );
 }
 export async function call<T>(
   operation: string,
@@ -39,6 +62,7 @@ export async function call<T>(
   );
   const data = await response.json();
   if (!response.ok) {
+    checkSession(response.status, data.error?.code);
     // A previous daemon lets StaticFiles answer unknown POST routes with 405;
     // newer routers may use 404. Neither means the user's project data is empty.
     const unavailable = response.status === 404 || response.status === 405;
@@ -78,10 +102,12 @@ export async function encodeHDRPreview(
     },
   );
   const data = await response.json();
-  if (!response.ok)
+  if (!response.ok) {
+    checkSession(response.status, data.error?.code);
     throw new ApiError(
       data.error?.message || "HDR 预览编码失败",
       data.error?.code,
     );
+  }
   return data;
 }

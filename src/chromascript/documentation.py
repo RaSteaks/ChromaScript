@@ -44,7 +44,11 @@ MOTION_COLOR_GUIDE = """Native linear animation authoring and color-preserving u
 6. Preview with compile_motion_preview(spec) in an allowed sandbox browser. Follow the
    workspace browser policy: use the built-in browser or headless Playwright WebKit/Firefox
    where Chrome testing is forbidden. Renderer-backed render_motion_frame and submit_motion_render
-   currently launch the installed Chrome/Chromium, so do not invoke them as tests under that policy.
+   use the local Chrome resolved by check_environment.tools. The desktop app bundles its browser,
+   Node, FFmpeg and ffprobe. Source checkouts can supply tool paths via CHROMASCRIPT_CHROME,
+   CHROMASCRIPT_NODE, CHROMASCRIPT_FFMPEG and CHROMASCRIPT_FFPROBE. A bad override is an error.
+   Browser rendering requires an executable on disk and never downloads one. Use a test driver
+   for browser-backed renders under that policy.
    The UI auto-selects low-resolution PQ/HEVC streaming for BT.2020/AP1/AP0 on capable HDR
    devices, otherwise sRGB. Explicit sRGB selection is available. Source iframe stays opaque
    and network/media-disabled; the parent owns native video and encoding requests. Compile
@@ -440,7 +444,8 @@ DOCUMENTS["audio"] = (
 # loudness is measured from the finished PCM rather than inferred from the score.
 DOCUMENTS["audio"] += (
     " INSTRUMENTAL MUSIC: get_audio_guidelines.music and get_capabilities.audio.music report "
-    "the local FluidSynth executable/version/status. Install FluidSynth separately; no downloads, "
+    "the local FluidSynth executable/version/status. FluidSynth is optional; check_environment.tools "
+    "reports its configured, bundled or system path. No downloads, "
     "bundled SoundFonts or network services. FFmpeg verifies/decodes the renderer output. "
     "inspect_soundfont(soundfont_path) reads an absolute local SF2 (max 512 MiB), reports SHA-256, "
     "preset names and zero-based bank/program numbers without needing FluidSynth. Header names "

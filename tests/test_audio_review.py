@@ -297,7 +297,7 @@ def test_busy_review_sends_no_audio(audio_project, local_model):
 
 
 def test_http_mcp_cli_feedback_parity(tmp_path, local_model, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("Review transports")["project"]["id"]
     asset = service.create_audio(pid, "tone", AudioSynthesis(duration_seconds=1))["asset"]
@@ -314,10 +314,6 @@ def test_http_mcp_cli_feedback_parity(tmp_path, local_model, monkeypatch):
             headers=headers,
         )
         assert invalid.status_code == 422
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

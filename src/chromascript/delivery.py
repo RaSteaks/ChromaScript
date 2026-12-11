@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import shutil
 import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
@@ -23,6 +22,7 @@ from .models import (
 )
 from .presets import FRAME_RATES
 from .store import canonical
+from .tools import tool_path
 
 CONTAINERS = {
     "mp4": "MP4",
@@ -190,7 +190,7 @@ def _pixel_formats(executable: str, modified: int, encoder: str) -> frozenset[st
 
 def supported_variants() -> dict[str, list[Variant]]:
     encoders = available_encoders()
-    executable = shutil.which("ffmpeg")
+    executable = tool_path("ffmpeg")
     modified = Path(executable).stat().st_mtime_ns if executable else 0
     result = {}
     for codec, (_, encoder, _) in CODECS.items():

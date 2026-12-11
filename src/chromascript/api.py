@@ -15,7 +15,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -24,12 +24,17 @@ from starlette.types import Receive, Scope, Send
 
 from .artifacts import archive_members, artifact_path, stream_zip
 from .cloud_privacy import validation_fields
+from .desktop_session import CODE_LIFETIME, LAUNCH_HEADERS, TITLE, DesktopSessions, refused_page
 from .dispatcher import Dispatcher
 from .errors import ChromaError
 from .job_events import JobEvents
 from .mcp_server import create_mcp
 from .operations import REGISTRY, catalogue, execute
+from .project_storage import atomic_text, inspect_workspace
 from .service import Service
+from .tools import web_root
+
+DESKTOP_PROTOCOL = 1
 
 
 class ArchiveResponse(StreamingResponse):
@@ -54,14 +59,20 @@ class ArchiveResponse(StreamingResponse):
             self.chunks.close()
 
 
-def create_app(root: Path, port: int = 8765, export_roots: list[Path] | None = None) -> FastAPI:
+def create_app(
+    root: Path, port: int = 8765, export_roots: list[Path] | None = None, *, browser_access: bool = False
+) -> FastAPI:
     root = root.resolve()
+    inspect_workspace(root)
+    frontend = web_root()
     service = Service(root, export_roots)
     job_events = JobEvents()
     token = secrets.token_urlsafe(32)
+    sessions = DesktopSessions()
     # Cookies are host-scoped, not port-scoped. Distinct workspaces on localhost
     # must not overwrite each other's media authentication when opened in two tabs.
     media_cookie = f"chromascript_{port}"
+    session_cookie = f"chromascript_session_{port}"
     mcp = create_mcp(root)
     mcp_app = mcp.streamable_http_app(
         streamable_http_path="/", stateless_http=True, host="127.0.0.1"
@@ -82,10 +93,10 @@ def create_app(root: Path, port: int = 8765, export_roots: list[Path] | None = N
             "token": token,
             "pid": os.getpid(),
             "job_events": True,
+            "desktop_protocol": DESKTOP_PROTOCOL,
         }
-        path = root / "server.json"
-        path.write_text(json.dumps(info))
-        path.chmod(0o600)
+        # Desktop and CLI discovery may read this during a service restart.
+        atomic_text(root / "server.json", json.dumps(info))
         dispatcher.start()
         try:
             async with mcp_app.router.lifespan_context(mcp_app):
@@ -110,12 +121,14 @@ def create_app(root: Path, port: int = 8765, export_roots: list[Path] | None = N
 
     app.state.service = service
     app.state.job_events = job_events
-    app.add_middleware(
-        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
-    )
-
     @app.middleware("http")
     async def local_access(request: Request, call_next):
+        path = request.url.path
+        if path == "/launch":
+            # The loopback access log records the ASGI query string. Remove the
+            # single-use credential before even a rejected request can be logged.
+            request.state.launch_code = request.query_params.get("code", "")
+            request.scope["query_string"] = b""
         origin = request.headers.get("origin")
         permitted = {
             f"http://127.0.0.1:{port}",
@@ -123,30 +136,63 @@ def create_app(root: Path, port: int = 8765, export_roots: list[Path] | None = N
             "http://127.0.0.1:5173",
             "http://localhost:5173",
         }
-        if origin and origin not in permitted:
+        authorization = request.headers.get("authorization", "")
+        bearer = secrets.compare_digest(authorization.encode(), f"Bearer {token}".encode())
+        media = path.startswith("/api/artifacts/") or path == "/api/job-events"
+        protected = media or path.startswith(("/api/operations/", "/mcp"))
+        # Only native transports can substitute their explicit bearer for a desktop
+        # session. In particular, /api/session itself hands out the media credential.
+        if not browser_access and path not in {"/health", "/launch", "/api/launch-codes"}:
+            if not sessions.accepts(request.cookies.get(session_cookie, "")) and not (protected and bearer):
+                if path.startswith(("/api/", "/mcp")):
+                    return JSONResponse(
+                        {"error": {"code": "desktop_session_required", "message": TITLE}}, status_code=401
+                    )
+                return refused_page()
+        if (path == "/api/launch-codes" and origin is not None) or (origin and origin not in permitted):
             return JSONResponse(
                 {"error": {"code": "origin", "message": "Origin is not allowed"}}, status_code=403
             )
-        protected = request.url.path.startswith(("/api/operations/", "/api/artifacts/", "/api/job-events", "/mcp"))
-        supplied = request.headers.get("authorization", "").removeprefix("Bearer ")
-        # Same-site HttpOnly cookies permit native media range requests; all mutations
-        # still require the explicit in-memory bearer token.
-        if request.method == "GET" and request.url.path.startswith(("/api/artifacts/", "/api/job-events")):
+        # Window admission is separate from operation authorization. The media
+        # cookie covers read-only ranges/SSE, never operations or launch codes.
+        supplied = authorization.removeprefix("Bearer ")
+        if media and request.method == "GET":
             supplied = supplied or request.cookies.get(media_cookie, "")
-        if protected and not secrets.compare_digest(supplied, token):
+        if ((path == "/api/launch-codes" and not bearer)
+                or (protected and not secrets.compare_digest(supplied.encode(), token.encode()))):
             return JSONResponse(
                 {"error": {"code": "authentication", "message": "Local access token required"}},
                 status_code=401,
             )
         return await call_next(request)
 
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    )
+
+    @app.post("/api/launch-codes", status_code=201)
+    async def launch_code():
+        return JSONResponse({"code": sessions.issue(), "expires_in": CODE_LIFETIME},
+                            status_code=201, headers={"Cache-Control": "no-store"})
+
+    @app.get("/launch")
+    async def launch(request: Request):
+        session_id = sessions.redeem(request.state.launch_code)
+        if session_id is None:
+            return refused_page(expired=True)
+        response = RedirectResponse("/", status_code=303, headers=LAUNCH_HEADERS)
+        response.set_cookie(session_cookie, session_id, httponly=True, samesite="strict", path="/")
+        return response
+
     @app.get("/health")
     def health():
-        return {"version": "0.1.0", "workspace": str(root)}
+        return {"version": "0.1.0", "workspace": str(root), "pid": os.getpid(),
+                "desktop_protocol": DESKTOP_PROTOCOL, "browser_access": browser_access,
+                "desktop_ui": frontend is not None and (frontend / "index.html").is_file()}
 
     @app.get("/api/session")
     def session():
-        response = JSONResponse({"token": token, "workspace": str(root)})
+        response = JSONResponse({"token": token, "workspace": str(root)}, headers={"Cache-Control": "no-store"})
         response.set_cookie(media_cookie, token, httponly=True, samesite="strict")
         return response
 
@@ -248,8 +294,7 @@ def create_app(root: Path, port: int = 8765, export_roots: list[Path] | None = N
             return JSONResponse({"error": exc.as_dict()}, status_code=404)
 
     app.mount("/mcp", mcp_app)
-    frontend = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-    if frontend.exists():
+    if frontend is not None:
         app.mount("/", StaticFiles(directory=frontend, html=True), name="frontend")
     else:
 

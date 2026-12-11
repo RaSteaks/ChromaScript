@@ -12,9 +12,22 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .errors import ChromaError
-from .motion import FRONTEND, RUNTIME, MotionSpec, browser_executable
+from .motion import MotionSpec, browser_executable
 from .motion_timing import MotionTimePlan
 from .store import canonical
+from .tools import motion_command, motion_runtime_root
+
+# Existing WebKit benchmark scripts inject an absolute driver into this module.
+# Normal workers always resolve the installed runtime, including after spawning.
+RUNTIME: Path | None = None
+
+
+def float_capture_command(mode: str) -> tuple[list[str], Path, str | None]:
+    runtime = motion_runtime_root()
+    # The injected WebKit driver launches its own browser. Only Remotion's
+    # production driver needs an explicit executable to prevent a download.
+    browser = browser_executable() if RUNTIME is None else None
+    return motion_command(runtime, RUNTIME or "runtime.mjs", mode), runtime, browser
 
 
 def iter_float_frames(
@@ -39,11 +52,12 @@ def iter_float_frames(
     for raw in directory.glob("frame-*.f32"):
         raw.unlink()
     (directory / "transport.json").unlink(missing_ok=True)
+    command, runtime, browser = float_capture_command("frames")
     log_path = directory / "renderer.log"
     with log_path.open("w") as log:
         process = subprocess.Popen(
-            ["node", str(RUNTIME), "frames"],
-            cwd=FRONTEND,
+            command,
+            cwd=runtime,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=log,
@@ -60,7 +74,7 @@ def iter_float_frames(
                         "display": spec.display(),
                         "frames": str(directory),
                         "max_dimension": max_dimension,
-                        "browser": browser_executable(),
+                        "browser": browser,
                         "frame_indices": indices,
                         "render_scale": render_scale,
                         "time_plan": time_plan.model_dump() if time_plan else None,

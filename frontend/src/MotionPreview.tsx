@@ -49,12 +49,14 @@ export const MotionPreview = memo(function MotionPreview({
   externalFrame,
   onPresented,
   monitorPanel,
+  command: menuCommand,
 }: {
   spec: MotionSpec | null;
   sceneId: string;
   projectId: string;
   active: boolean;
   composing: boolean;
+  command?: boolean;
   externalFrame?: number;
   onPresented?: () => void;
   /** The program monitor owns the expanded view across clip and engine changes. */
@@ -619,6 +621,7 @@ export const MotionPreview = memo(function MotionPreview({
   }
   return (
     <PreviewPanel
+      command={menuCommand}
       ref={panel}
       className="motion-preview-panel"
       label={externalFrame === undefined ? "动画实时预览" : "固定版本试听画面"}

@@ -14,11 +14,11 @@ from typing import cast
 
 import numpy as np
 
-from . import motion_render
 from .errors import ChromaError
 from .images import resize_srgb, write_image
-from .motion import FRONTEND, MotionSpec, browser_executable
+from .motion import MotionSpec
 from .motion_color import VideoOutput, video_shader
+from .motion_render import float_capture_command
 from .motion_timing import MotionTimePlan
 from .store import canonical
 from .video_transport import VideoPixelFormat, video_frame_bytes
@@ -37,16 +37,17 @@ def iter_video_frames(
     frame_bytes = video_frame_bytes(spec.width, spec.height, contract["pixel_format"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "transport.json").unlink(missing_ok=True)
+    command, runtime, browser = float_capture_command("video")
     log_path = directory / "renderer.log"
     with log_path.open("wb") as log:
-        process = subprocess.Popen(["node", str(motion_render.RUNTIME), "video"], cwd=FRONTEND,
+        process = subprocess.Popen(command, cwd=runtime,
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         try:
             assert process.stdin is not None and process.stdout is not None
             stdout_fd = process.stdout.fileno()
             process.stdin.write((canonical({
                 "spec": spec.model_dump(), "display": spec.display(), "frames": str(directory),
-                "browser": browser_executable(), "frame_indices": indices, "render_scale": render_scale,
+                "browser": browser, "frame_indices": indices, "render_scale": render_scale,
                 "time_plan": time_plan.model_dump() if time_plan else None,
                 "video_capture": contract, "thumbnail": thumbnail is not None,
             }) + "\n").encode())

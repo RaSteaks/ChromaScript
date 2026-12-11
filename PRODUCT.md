@@ -4,11 +4,11 @@
 
 ## Platform
 
-web
+Desktop macOS App for Apple silicon, using Tauri 2 and WKWebView. The window loads the local daemon UI. Development services can enable browser access with `--dev-browser-access`.
 
 ## Users
 
-A single creator working on a large desktop display, in a local browser tab beside a connected coding agent (Claude Code, Codex, or another MCP client). The agent writes and revises most clip source code; the creator selects works, assembles and trims them on a timeline, judges picture and color, sends per-clip feedback to the agent, and configures and checks deliveries. The creator can also open and edit any clip's code directly.
+A single creator working on a large desktop display, in the ChromaScript macOS App beside a connected coding agent (Claude Code, Codex, or another MCP client). The agent writes and revises most clip source code; the creator selects works, assembles and trims them on a timeline, judges picture and color, sends per-clip feedback to the agent, and configures and checks deliveries. The creator can also open and edit any clip's code directly.
 
 ## Product Purpose
 
@@ -29,7 +29,7 @@ ChromaScript is a local, offline ACES 2.0 workstation for procedural video. Many
 
 ## Capabilities and Constraints
 
-- Local daemon on 127.0.0.1; rendering is offline. No cloud APIs, paid models, 3D, DCP or IMF without a new request (cloud audio exists only behind explicit opt-in).
+- The App opens the daemon on 127.0.0.1 using a one-time launch code and an HttpOnly session cookie. CLI and MCP use their bearer token. Rendering is offline. No cloud APIs, paid models, 3D, DCP or IMF without a new request (cloud audio exists only behind explicit opt-in).
 - Engines: WGSL (native wgpu, ACEScg float), Three.js float HDR/SDR, React SDR, Python numpy float (trusted local code, not a sandbox).
 - Rational frame rates throughout; sequence clip positions are integer frames.
 - Alpha never enters OCIO color processing.

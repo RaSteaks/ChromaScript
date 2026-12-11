@@ -7,16 +7,18 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ChromaError
-from .motion import FRONTEND, SDR_RUNTIME, MotionSpec, browser_executable
+from .motion import MotionSpec, browser_executable
 from .store import canonical
+from .tools import motion_command, motion_runtime_root
 
 
 def render_sdr_frame(spec: MotionSpec, frame: int) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="chromascript-sdr-preview-") as temporary:
         directory = Path(temporary)
+        runtime = motion_runtime_root()
         try:
             process = subprocess.run(
-                ["node", str(SDR_RUNTIME), "frames"],
+                motion_command(runtime, "sdr-runtime.mjs", "frames"),
                 input=canonical(
                     {
                         "spec": spec.model_dump(),
@@ -27,7 +29,7 @@ def render_sdr_frame(spec: MotionSpec, frame: int) -> dict[str, Any]:
                         "scale": min(1, 480 / max(spec.width, spec.height)),
                     }
                 ),
-                cwd=FRONTEND,
+                cwd=runtime,
                 capture_output=True,
                 text=True,
                 timeout=50,

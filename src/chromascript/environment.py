@@ -6,6 +6,8 @@ import platform
 import subprocess
 from pathlib import Path
 
+from .tools import require_tool
+
 PACKAGES = ("numpy", "wgpu", "opencolorio", "OpenImageIO", "mcp", "fastapi", "pydantic")
 
 
@@ -23,7 +25,7 @@ def runtime_identity() -> dict:
         "platform": platform.platform(),
         "packages": versions,
         "ffmpeg": subprocess.run(
-            ["ffmpeg", "-version"], capture_output=True, text=True, check=True
+            [require_tool("ffmpeg"), "-version"], capture_output=True, text=True, check=True
         ).stdout.splitlines()[0],
         "renderer_sha256": digest.hexdigest(),
     }

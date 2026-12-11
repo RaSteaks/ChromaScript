@@ -10,7 +10,7 @@ import re
 import shutil
 import sqlite3
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
 from uuid import uuid4
@@ -36,6 +36,35 @@ CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT 
 CREATE TABLE IF NOT EXISTS project_catalog (id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS record_index (kind TEXT NOT NULL,id TEXT NOT NULL,project_id TEXT NOT NULL,PRIMARY KEY(kind,id));
 """
+
+
+def inspect_workspace(root: Path) -> Literal["existing", "new"]:
+    """Inspect the files a daemon would claim before creating a Store or opening a lock."""
+    database = root / "state.sqlite3"
+    # A portable backup may consist solely of its per-project databases.
+    existing = database.is_file() or any(
+        _project_folder_id(folder)
+        for section in (root / "项目", root / "已归档") if section.is_dir() and not section.is_symlink()
+        for folder in section.iterdir()
+    )
+    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm", "state.sqlite3-journal",
+                 "server.json", "daemon.log", "storage.lock", "dispatcher.lock", "requests.lock", "sampling.lock"):
+        entry = root / name
+        if entry.is_symlink() or (entry.exists() and (not existing or not entry.is_file())):
+            raise ChromaError("workspace_conflict", f"工作区文件名冲突：{name}。请选择其他目录。")
+    if database.is_file():
+        # Legacy and partitioned workspaces both have these tables. An immutable
+        # probe leaves a foreign WAL-mode database untouched. Read a live WAL
+        # when its writer has already created both sidecars.
+        live_wal = all((root / name).is_file() for name in ("state.sqlite3-wal", "state.sqlite3-shm"))
+        uri = database.as_uri() + ("?mode=ro" if live_wal else "?mode=ro&immutable=1")
+        try:
+            with closing(sqlite3.connect(uri, uri=True)) as db:
+                db.execute("SELECT kind, id, data FROM records LIMIT 0")
+                db.execute("SELECT key, hash, job_id FROM requests LIMIT 0")
+        except sqlite3.Error as exc:
+            raise ChromaError("workspace_conflict", "无法识别现有的 state.sqlite3，请选择其他工作区。") from exc
+    return "existing" if existing else "new"
 
 
 def label(name: str, identity: str) -> str:
@@ -68,9 +97,12 @@ def digest_file(path: Path) -> str:
 def atomic_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name('.' + path.name + '.' + uuid4().hex + '.tmp')
+    # Discovery files contain a bearer token. Protect even the unpublished
+    # temporary file before writing its first byte.
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        temporary.write_text(content, encoding='utf-8')
-        os.chmod(temporary, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            stream.write(content)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -78,6 +110,23 @@ def atomic_text(path: Path, content: str) -> None:
 
 def encode(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + '\n'
+
+
+def _project_folder_id(directory: Path) -> str | None:
+    if directory.is_symlink() or not directory.is_dir():
+        return None
+    manifest, database = directory / "project.json", directory / DATABASE
+    if manifest.is_symlink() or database.is_symlink() or not database.is_file() or not manifest.is_file():
+        return None
+    try:
+        data = json.loads(manifest.read_bytes())
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and data.get("format") == LAYOUT:
+        pid = data.get("project_id")
+        if isinstance(pid, str) and re.fullmatch("[a-f0-9]{32}", pid):
+            return pid
+    return None
 
 
 def project_dirs(store: Store) -> dict[str, Path]:
@@ -90,18 +139,8 @@ def project_dirs(store: Store) -> dict[str, Path]:
         if not parent.is_dir() or parent.is_symlink():
             continue
         for directory in parent.iterdir():
-            if not directory.is_dir() or directory.is_symlink():
-                continue
-            manifest = directory / 'project.json'
-            database = directory / DATABASE
-            if not manifest.is_file() or not database.is_file() or manifest.is_symlink() or database.is_symlink():
-                continue
-            try:
-                data = json.loads(manifest.read_text())
-                pid = data['project_id']
-                if data.get('format') != LAYOUT or not re.fullmatch('[a-f0-9]{32}', pid):
-                    continue
-            except (OSError, ValueError, KeyError, TypeError):
+            pid = _project_folder_id(directory)
+            if pid is None:
                 continue
             if pid in found:
                 raise ChromaError('duplicate_project_folder', '发现相同项目 ID 的两个目录；请将备份移出“项目”和“已归档”目录。', project_id=pid)

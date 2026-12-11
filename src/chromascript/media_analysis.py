@@ -5,7 +5,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import shutil
 import threading
 import time
 import wave
@@ -31,6 +30,7 @@ from .models import Artifact
 from .operations import Input, operation
 from .speech import SpeechRequest, configuration
 from .store import Store, canonical, now
+from .tools import require_tool
 
 DEFAULT_MODEL = "google/gemini-3.8-flash"
 ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
@@ -172,7 +172,7 @@ def listening_copy(
     output = directory / "input.wav"
     result = run_audio_process(
         [
-            "ffmpeg",
+            require_tool("ffmpeg"),
             "-v",
             "error",
             "-nostdin",
@@ -356,8 +356,7 @@ class MediaAnalysisOperations:
             if asset["project_id"] != project_id:
                 raise ChromaError("audio_project", "Audio belongs to a different project")
             audio_range(self.store, asset, request)
-            if not shutil.which("ffmpeg"):
-                raise ChromaError("ffmpeg_unavailable", "FFmpeg is required before analysis")
+            require_tool("ffmpeg", "ffmpeg_unavailable", "FFmpeg is required before analysis")
         fingerprint = hashlib.sha256(
             canonical(
                 {

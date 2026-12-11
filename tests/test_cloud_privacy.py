@@ -205,7 +205,7 @@ def test_credentials_in_generation_inputs_rejected_before_network(project, cloud
 
 
 def test_validation_errors_never_echo_credential_values_http_cli_mcp(tmp_path, cloud, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("Privacy")["project"]["id"]
     secret = "sk-or-v1-PRIVATE_CREDENTIAL_DO_NOT_ECHO"
@@ -229,10 +229,6 @@ def test_validation_errors_never_echo_credential_values_http_cli_mcp(tmp_path, c
             headers={**headers, "Content-Type": "application/json"},
         )
         assert response.status_code == 422 and secret not in response.text
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

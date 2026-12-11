@@ -1,3 +1,7 @@
+import { FolderSearch } from "lucide-react";
+import { isDesktop, pickFiles } from "./desktop";
+import { audioAssetName, audioPicker, MAX_AUDIO_DROP } from "./desktopDrop";
+import { useCommand } from "./commands";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, artifactUrl, call } from "./api";
 import { Button, Field, Modal, Notice } from "./components";
@@ -46,6 +50,31 @@ const toDraft = (clip: AudioClip): ClipDraft => ({
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+/** Path imports decode sequentially. A failed file leaves successful assets
+ * in the project and does not prevent later files from being imported. */
+export async function importAudioFiles(projectId: string, paths: string[], progress: (label: string) => void, add?: (asset: AudioAsset) => void) {
+  if (paths.length > MAX_AUDIO_DROP) throw new Error("一次最多导入 16 个音频文件。");
+  const names: string[] = [], failures: string[] = [];
+  let offline = false;
+  for (const [index, path] of paths.entries()) {
+    const name = audioAssetName(path);
+    progress(`正在导入音频 ${index + 1}/${paths.length}：${name}`);
+    try {
+      const reply = await call<{ asset: AudioAsset }>("import_audio", { project_id: projectId, name, source_path: path });
+      add?.(reply.asset);
+      names.push(name);
+    } catch (cause) {
+      offline ||= cause instanceof TypeError;
+      failures.push(name + "：" + message(cause));
+    }
+  }
+  return {
+    status: names.length ? `已导入 ${names.length} 个音频：${names.slice(0, 3).join("、")}${names.length > 3 ? " 等" : ""}` : "",
+    error: failures.length ? `${failures.length} 个音频导入失败。${failures.slice(0, 3).join("；")}` : "",
+    offline,
+  };
+}
+
 /** One editor for both workspaces. Explicit saves preserve revision conflicts;
  * closing dirty edits requires the shared app dialog, never a native confirm. */
 export function ProjectAudio({
@@ -53,6 +82,8 @@ export function ProjectAudio({
   disabled = false,
   embedded = false,
   section = "timeline",
+  refresh = 0,
+  onImported,
   active = true,
   addition,
   onAdded,
@@ -63,6 +94,8 @@ export function ProjectAudio({
   disabled?: boolean;
   embedded?: boolean;
   section?: "timeline" | "assets";
+  refresh?: number;
+  onImported?: () => void;
   active?: boolean;
   addition?: AudioClip | null;
   onAdded?: () => void;
@@ -90,6 +123,10 @@ export function ProjectAudio({
   const [invalid, setInvalid] = useState("");
   const file = useRef<HTMLInputElement>(null);
   const dirty = JSON.stringify(clips) !== baseline;
+  useCommand("file.save", () => void save(), {
+    when: active && embedded && section === "timeline",
+    enabled: !!loaded && dirty && !conflict && !pending && !disabled,
+  });
 
   useEffect(() => {
     if (embedded && active) setOpen(true);
@@ -132,8 +169,14 @@ export function ProjectAudio({
       .forEach((node) => node.pause());
   }, [active, section]);
 
+  const loadedTimeline = useRef<{ projectId: string; reload: number } | null>(
+    null,
+  );
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadedTimeline.current = null;
+      return;
+    }
     const abort = new AbortController();
     call<Reply>(
       "get_project_audio",
@@ -141,6 +184,17 @@ export function ProjectAudio({
       abort.signal,
     )
       .then((reply) => {
+        if (abort.signal.aborted) return;
+        // Finder imports refresh only assets. The current edit and its expected
+        // revision survive until an explicit timeline reload or project change.
+        if (
+          loadedTimeline.current?.projectId === projectId &&
+          loadedTimeline.current.reload === reload
+        ) {
+          setLoaded((old) => old && { ...old, assets: reply.assets });
+          return;
+        }
+        loadedTimeline.current = { projectId, reload };
         const next = reply.timeline.clips.map(toDraft);
         setLoaded(reply);
         setClips(next);
@@ -150,7 +204,7 @@ export function ProjectAudio({
         if (!abort.signal.aborted) setError(message(reason));
       });
     return () => abort.abort();
-  }, [open, projectId, reload]);
+  }, [open, projectId, reload, refresh]);
 
   useEffect(() => {
     if (!open || !(dirty || speechDirty || speechPending)) return;
@@ -420,7 +474,16 @@ export function ProjectAudio({
             >
               生成音频
             </Button>
-            <Field
+            {isDesktop() ? <Field label="导入本地音频" id={prefix + "-pick"} hint="单个文件最多 128 MiB、10 分钟。支持 WAV、MP3、FLAC、AIFF、OGG、M4A 等可解码音频。原文件不会被修改。">
+              <Button id={prefix + "-pick"} disabled={disabled || !!pending} aria-describedby={prefix + "-pick-help"} onClick={() => void act("正在导入音频…", async () => {
+                const paths = await pickFiles(audioPicker);
+                if (!paths?.length) return;
+                const result = await importAudioFiles(projectId, paths, setPending, addAsset);
+                if (result.status) onImported?.();
+                setStatus(result.status);
+                setError(result.error);
+              })}><FolderSearch size={14} />选择音频文件…</Button>
+            </Field> : <><Field
               label="导入本地音频"
               id={prefix + "-file"}
               hint="单个文件最多 128 MiB、10 分钟。支持 WAV、MP3、FLAC、AIFF、OGG、M4A 等可解码音频。"
@@ -461,7 +524,7 @@ export function ProjectAudio({
               }
             >
               导入音频
-            </Button>
+            </Button></>}
           </section>
           <Button
             onClick={() =>

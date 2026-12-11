@@ -24,19 +24,18 @@ from .exports import DESTINATION_LAYOUT, RenderBundle, bundle_name, motion_bundl
 from .images import file_hash, resize_srgb, write_image
 from .models import Artifact
 from .motion import (
-    FRONTEND,
     MotionOutput,
     MotionSpec,
     browser_executable,
     motion_identity,
     motion_video_preset,
 )
-from .motion import SDR_RUNTIME as RUNTIME
 from .motion_sources import write_sources
 from .motion_timing import motion_time_plan
 from .motion_video_plan import VideoExecution
 from .store import Store, canonical, now
 from .subtitles import write_subtitles
+from .tools import motion_command, motion_runtime_root
 
 
 def browser_pixels(path: Path, spec: MotionSpec, render_scale: int = 1) -> np.ndarray:
@@ -171,10 +170,12 @@ def run_sdr_motion(root: Path, job_id: str) -> None:
         progress("compiling", 0)
         # Node inherits the worker's process group. Remotion handles SIGTERM and
         # closes its separate Chromium group. Runtime never downloads a browser.
+        runtime = motion_runtime_root()
+        browser = browser_executable()
         with (work / "renderer.log").open("w") as log:
             process = subprocess.Popen(
-                ["node", str(RUNTIME), "frames"],
-                cwd=FRONTEND,
+                motion_command(runtime, "sdr-runtime.mjs", "frames"),
+                cwd=runtime,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=log,
@@ -188,7 +189,7 @@ def run_sdr_motion(root: Path, job_id: str) -> None:
                             "spec": spec.model_dump(),
                             "directory": str(work),
                             "frames": str(frames),
-                            "browser": browser_executable(),
+                            "browser": browser,
                             "scale": output.render_scale,
                             "time_plan": time_plan.model_dump(),
                             "python": sys.executable,

@@ -3,13 +3,13 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-workspace="$ROOT/workspace"
+workspace=""
 serve_args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --help|-h)
-            echo "用法：./start.sh [--workspace 路径] [--port 8765] [--export-root 路径]"
-            echo "默认数据目录为仓库内的 workspace；按 Ctrl+C 停止服务。"
+            echo "用法：./start.sh [--workspace 路径] [--port 8765] [--dev-browser-access] [--export-root 路径]"
+            echo "工作区沿用 CLI 配置。开发时可显式开启浏览器访问，按 Ctrl+C 停止服务。"
             exit 0
             ;;
         --workspace|-w)
@@ -40,7 +40,11 @@ if [[ ! -x "$ROOT/.venv/bin/python" || ! -f "$ROOT/.venv/bin/chromascript" || ! 
     exit 1
 fi
 
-# Keep the caller's cwd for explicit relative paths, but anchor the default workspace
-# to the checkout. exec forwards Ctrl+C and the server's exit status directly.
+# Preserve relative paths and let the CLI resolve omitted workspaces from its
+# environment, desktop configuration or source checkout.
+workspace_args=()
+if [[ -n "$workspace" ]]; then
+    workspace_args=(--workspace "$workspace")
+fi
 # Guard an empty array for macOS Bash 3.2, where nounset rejects a plain expansion.
-exec "$ROOT/.venv/bin/python" -m chromascript.cli --workspace "$workspace" serve "${serve_args[@]+"${serve_args[@]}"}"
+exec "$ROOT/.venv/bin/python" -m chromascript.cli "${workspace_args[@]+"${workspace_args[@]}"}" serve "${serve_args[@]+"${serve_args[@]}"}"

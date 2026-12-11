@@ -45,7 +45,7 @@ def test_tone_silence_short_clip_and_intersample_peaks(tmp_path):
 
 @pytest.mark.parametrize("output", ["", "Summary:\n I: -20 LUFS", "Summary:\n Integrated loudness:\n I: nan LUFS"])
 def test_missing_or_malformed_summary_is_an_error(tmp_path, monkeypatch, output):
-    monkeypatch.setattr("chromascript.audio.shutil.which", lambda _: "/ffmpeg")
+    monkeypatch.setenv("CHROMASCRIPT_FFMPEG", "/usr/bin/false")
     monkeypatch.setattr("chromascript.audio.run_audio_process", lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "", output))
     with pytest.raises(ChromaError, match="summary"):
         measure_loudness(tmp_path / "input.wav")
@@ -70,7 +70,7 @@ Summary:
  Peak: +0.2 dBFS
 random progress log
 """
-    monkeypatch.setattr("chromascript.audio.shutil.which", lambda _: "/ffmpeg")
+    monkeypatch.setenv("CHROMASCRIPT_FFMPEG", "/usr/bin/false")
     monkeypatch.setattr("chromascript.audio.run_audio_process", lambda *args, **kwargs: subprocess.CompletedProcess([], 0, "", output))
     report = measure_loudness(tmp_path / "input.wav")
     assert report["integrated_lufs"] == -18.3

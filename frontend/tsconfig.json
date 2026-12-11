@@ -21,6 +21,7 @@
   "include": [
     "src",
     "motion",
-    "vite.config.ts"
+    "vite.config.ts",
+    "vite.shell.config.ts"
   ]
 }

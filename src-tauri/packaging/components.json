@@ -1,0 +1,32 @@
+{
+  "python": {
+    "version": "3.12.10+20250409",
+    "filename": "cpython-3.12.10+20250409-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20250409/cpython-3.12.10%2B20250409-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "0be1fe0b35a4d3c382141764ef16ed3b8cc2b4620b657f678daa7b7f8df39699"
+  },
+  "node": {
+    "version": "22.23.3",
+    "filename": "node-v22.23.3-darwin-arm64.tar.gz",
+    "url": "https://nodejs.org/dist/v22.23.3/node-v22.23.3-darwin-arm64.tar.gz",
+    "sha256": "23b25245dcfb9af7262f8ff142e9e2e0af025368117329e7a7458a51e5922f53"
+  },
+  "chrome": {
+    "version": "157.0.8080.0",
+    "filename": "chromium-headless-shell-mac-arm64-157.0.8080.0.zip",
+    "url": "https://remotion.media/chromium-headless-shell-mac-arm64-157.0.8080.0.zip?clear",
+    "sha256": "3d9fd9a997915fa295ba6fbd66b2eaad2b9578101aa9dcde5e2eb737afa4f459"
+  },
+  "ffmpeg": {
+    "version": "9.1 (1795207104)",
+    "filename": "ffmpeg-9.1-1795207104-macos-arm64.zip",
+    "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+    "sha256": "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+  },
+  "ffprobe": {
+    "version": "9.1 (1795207104)",
+    "filename": "ffprobe-9.1-1795207104-macos-arm64.zip",
+    "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffprobe.zip",
+    "sha256": "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd"
+  }
+}

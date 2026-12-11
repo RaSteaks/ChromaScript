@@ -130,7 +130,7 @@ def test_separate_volumes_and_submission_use_identical_budget(tmp_path, monkeypa
     monkeypatch.setattr(Path, "stat", stat)
     available = {"workspace": 1024**3, "external": 1024**3}
     monkeypatch.setattr(
-        "chromascript.motion.shutil.disk_usage",
+        "chromascript.motion_storage.shutil.disk_usage",
         lambda path: SimpleNamespace(
             free=available["workspace" if Path(path) == service.store.root else "external"]
         ),
@@ -182,7 +182,7 @@ def test_separate_volumes_and_submission_use_identical_budget(tmp_path, monkeypa
 
 @pytest.mark.parametrize("output,master_bytes", [({"master_bit_depth": 16}, 1920 * 1080 * 8 * 150), ({"master_bit_depth": None, "video": "pq"}, 0)])
 def test_strict_schema_cli_and_mcp_transport(tmp_path, monkeypatch, output, master_bytes):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     args = {
         "settings": {"width": 1920, "height": 1080, "frames": 150},
@@ -201,13 +201,8 @@ def test_strict_schema_cli_and_mcp_transport(tmp_path, monkeypatch, output, mast
     )
     assert result.exit_code == 0
     assert json.loads(result.stdout)["master_uncompressed_bytes"] == master_bytes
-    with TestClient(web) as client:
-        session = client.get("/api/session").json()
+    with TestClient(web):
         real_client = httpx.AsyncClient
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda root: {"url": "http://testserver", "token": session["token"]},
-        )
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",
             lambda **kw: real_client(transport=httpx.ASGITransport(app=web), **kw),

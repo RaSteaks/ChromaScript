@@ -14,12 +14,13 @@ import psutil
 from .color import render_output, transform
 from .errors import ChromaError
 from .images import resize_srgb, write_image
-from .motion import FRONTEND, SDR_RUNTIME, MotionOutput, MotionSpec, browser_executable
+from .motion import MotionOutput, MotionSpec, browser_executable
 from .motion_color import decode_float_frame
 from .motion_render import iter_float_frames
 from .motion_sdr_worker import browser_pixels
 from .motion_timing import motion_time_plan
 from .store import canonical
+from .tools import motion_command, motion_runtime_root
 
 
 def render_output_preview(spec: MotionSpec, output: MotionOutput, start: int, count: int) -> dict[str, Any]:
@@ -55,9 +56,10 @@ def render_output_preview(spec: MotionSpec, output: MotionOutput, start: int, co
                     accept(frame, render_output(pixels, "sRGB", False) if output.video != "none"
                            else transform(pixels, "sRGB"))
         else:
+            runtime = motion_runtime_root()
             try:
                 result = subprocess.run(
-                    ["node", str(SDR_RUNTIME), "frames"], cwd=FRONTEND,
+                    motion_command(runtime, "sdr-runtime.mjs", "frames"), cwd=runtime,
                     input=canonical({"spec": spec.model_dump(), "time_plan": plan.model_dump(),
                                      "directory": str(directory), "frames": str(directory / "frames"),
                                      "browser": browser_executable(), "scale": output.render_scale,

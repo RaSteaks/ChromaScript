@@ -27,13 +27,11 @@ from .exports import export_directory as resolve_directory
 from .gpu import Renderer
 from .models import Job, MotionRenderSettings, SceneSpec
 from .motion import (
-    FRONTEND,
-    SDR_RUNTIME,
     MotionOutput,
     MotionSpec,
     browser_executable,
-    motion_environment,
     motion_identity,
+    require_motion_renderer,
     resolve_motion_output,
 )
 from .motion_color import decode_float_frame
@@ -56,6 +54,7 @@ from .sequence import (
 from .sequence_color import screenshot_to_aces, sdr_mapping
 from .store import Store, canonical, identifier, now
 from .subtitles import freeze_subtitles
+from .tools import motion_command, motion_runtime_root
 
 SDR_BATCH = 8
 
@@ -195,13 +194,7 @@ class SequenceRenderOperations(SequenceOperations):
         engines = {
             works[f"{c.work.kind}:{c.work.id}"]["spec"].get("engine", "wgsl") for c in active
         }
-        if (
-            engines & {"three-float-v1", "remotion-sdr-v1"}
-            and not motion_environment()["render_available"]
-        ):
-            raise ChromaError(
-                "motion_unavailable", "序列中的浏览器作品需要本地动画依赖和渲染浏览器。"
-            )
+        require_motion_renderer(engines)
         tracks = sum(t.enabled and bool(t.clips) for t in timeline.tracks)
         if (
             settings.width * settings.height * (128 + 96 * tracks) + settings.frames * 1024
@@ -299,6 +292,8 @@ def _sdr_frames(
     record: Callable[[str, dict[str, Any]], None],
 ) -> Generator[np.ndarray, None, None]:
     plan = motion_time_plan(spec.settings(), MotionTiming())
+    runtime = motion_runtime_root()
+    browser = browser_executable()
     for batch in batched(indices, SDR_BATCH):
         with tempfile.TemporaryDirectory(dir=directory) as temporary:
             root = Path(temporary)
@@ -306,7 +301,7 @@ def _sdr_frames(
                 "spec": spec.model_dump(),
                 "directory": temporary,
                 "frames": str(root / "frames"),
-                "browser": browser_executable(),
+                "browser": browser,
                 "python": sys.executable,
                 "frame_indices": batch,
                 "time_plan": plan.model_dump(),
@@ -314,9 +309,9 @@ def _sdr_frames(
             }
             try:
                 result = subprocess.run(
-                    ["node", str(SDR_RUNTIME), "frames"],
+                    motion_command(runtime, "sdr-runtime.mjs", "frames"),
                     input=canonical(request),
-                    cwd=FRONTEND,
+                    cwd=runtime,
                     capture_output=True,
                     text=True,
                     timeout=60 * len(batch),

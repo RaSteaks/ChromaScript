@@ -101,7 +101,7 @@ def test_http_registry_parity_and_encoder_failure_recovery(tmp_path, monkeypatch
     assert not REGISTRY["encode_motion_hdr_preview"].serialized
     schema = REGISTRY["encode_motion_hdr_preview"].input_model.model_json_schema()
     assert "HDRPreviewChunk" in schema["$defs"]
-    with TestClient(create_app(tmp_path / "workspace", 0)) as client:
+    with TestClient(create_app(tmp_path / "workspace", 0, browser_access=True)) as client:
         token = client.get("/api/session").json()["token"]
         headers = {"Authorization": f"Bearer {token}"}
         response = client.post("/api/operations/encode_motion_hdr_preview", headers=headers,
@@ -157,7 +157,7 @@ def test_binary_and_json_use_identical_p010_processing(tmp_path, monkeypatch):
     }))
     assert binary["verification"] == legacy_transport["verification"]
     assert binary["verification"]["decoded"]["r_frame_rate"] == "60000/1001"
-    with TestClient(create_app(tmp_path / "binary", 0)) as client:
+    with TestClient(create_app(tmp_path / "binary", 0, browser_access=True)) as client:
         token = client.get("/api/session").json()["token"]
         route = "/api/operations/encode_motion_hdr_preview/binary"
         headers = {"Authorization":f"Bearer {token}", "X-Chroma-HDR":header.model_dump_json(),

@@ -1,3 +1,6 @@
+import { isDesktop } from "./desktop";
+import { menuOwnsKey } from "./commandKeys";
+import { useCommand } from "./commands";
 import type { MotionCatalog } from "./motionCatalog";
 import {
   useCallback,
@@ -80,6 +83,7 @@ type Snapshot = { sequence: SequenceSpec; audio: AudioClip[] };
 type HistoryEntry = Snapshot & { formatChosen: boolean };
 type Layout = { left: number; right: number; timeline: number };
 
+const DESKTOP = isDesktop();
 const LAYOUT_KEY = "chromascript.sequence-layout";
 const ZOOM_KEY = "chromascript.sequence-zoom";
 const HISTORY_LIMIT = 200;
@@ -165,6 +169,7 @@ async function summarize(kind: WorkKind, id: string): Promise<WorkSummary> {
  */
 export function SequenceEditor({
   projectId,
+  audioRefresh = 0,
   scenes,
   active,
   feedback,
@@ -179,6 +184,7 @@ export function SequenceEditor({
   onDeliver,
 }: {
   projectId: string;
+  audioRefresh?: number;
   scenes: SceneRecord[];
   active: boolean;
   feedback?: ClipFeedback[];
@@ -411,7 +417,7 @@ export function SequenceEditor({
           setNotice(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, [active, projectId, poolRefresh]);
+  }, [active, projectId, poolRefresh, audioRefresh]);
   useEffect(() => {
     if (!projectId || !active || loadError) return;
     const timer = window.setInterval(() => {
@@ -870,6 +876,7 @@ export function SequenceEditor({
     if (!active) return;
     const key = (e: KeyboardEvent) => {
       if (editable(e.target) || e.defaultPrevented) return;
+      if (menuOwnsKey(e, DESKTOP)) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       const handled = () => e.preventDefault();
@@ -999,6 +1006,23 @@ export function SequenceEditor({
     poolItem,
     addMedia,
   ]);
+
+  useCommand("file.save", () => void save(), {
+    when: active,
+    enabled: dirty && !saving && !!saved,
+  });
+  useCommand("timeline.undo", undo, { when: active, enabled: !!past.length });
+  useCommand("timeline.redo", redo, { when: active, enabled: !!future.length });
+  useCommand("timeline.splitAtPlayhead", splitAtPlayhead, { when: active });
+  useCommand("timeline.zoomIn", () => setZoom(zoom * 1.5), {
+    when: active,
+    enabled: zoom < 48,
+  });
+  useCommand("timeline.zoomOut", () => setZoom(zoom / 1.5), {
+    when: active,
+    enabled: zoom > 0.02,
+  });
+  useCommand("timeline.fit", fit, { when: active });
 
   /* ------------------------------------------------------------ layout */
   const resize =
@@ -1297,6 +1321,7 @@ export function SequenceEditor({
           onKeyDown={splitterKeys("left", 1)}
         />
         <PreviewPanel
+          command={active}
           className="program-monitor"
           ref={monitorPanel}
           label="节目监视器"

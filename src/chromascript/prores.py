@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -18,6 +17,7 @@ import numpy as np
 
 from .errors import ChromaError
 from .models import ColorPipeline, DeliveryPreset, MotionRate, MotionRenderSettings
+from .tools import require_tool, tool_path
 from .video_transport import VideoFrame
 
 _lock = threading.Lock()
@@ -36,7 +36,7 @@ def intermediate_preset() -> DeliveryPreset:
 
 
 def prores_identity() -> str:
-    executable = shutil.which("ffmpeg")
+    executable = tool_path("ffmpeg")
     stat = Path(executable).stat() if executable else None
     # OS media frameworks are part of the encoder, not just the FFmpeg binary.
     return hashlib.sha256(repr((
@@ -63,7 +63,8 @@ def prores_capability(root: Path) -> dict[str, Any]:
             "tested_dimensions": [64, 32], "tested_frame_rate": "24/1",
             "profile": "4444", "alpha": False, "matrix": "bt709", "range": "limited",
         }
-        if platform.system() != "Darwin" or not shutil.which("ffmpeg"):
+        executable = tool_path("ffmpeg")
+        if platform.system() != "Darwin" or not executable:
             evidence["reason"] = "12-bit 4444 需要 macOS Apple VideoToolbox 与 FFmpeg。"
             return evidence
         directory = root / "capabilities" / ("prores4444-" + identity[:16])
@@ -87,7 +88,7 @@ def prores_capability(root: Path) -> dict[str, Any]:
                             uv[..., 0], uv[..., 1] = codes[1] << 4, codes[2] << 4
                             payload.extend(uv.tobytes())
                 args = [
-                    "ffmpeg", "-v", "warning", "-nostdin", "-y", "-f", "rawvideo",
+                    executable, "-v", "warning", "-nostdin", "-y", "-f", "rawvideo",
                     "-pixel_format", "p416le", "-video_size", f"{width}x{height}",
                     "-framerate", "24", "-color_range", "tv", "-colorspace", "bt709",
                     "-color_primaries", "unknown", "-color_trc", "unknown",
@@ -101,7 +102,7 @@ def prores_capability(root: Path) -> dict[str, Any]:
                 logs.extend(result.stderr)
                 result.check_returncode()
                 decoded = subprocess.run([
-                    "ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", str(target),
+                    executable, "-v", "error", "-xerror", "-nostdin", "-i", str(target),
                     "-an", "-pix_fmt", "yuv444p12le", "-f", "rawvideo", "pipe:1",
                 ], capture_output=True, timeout=15)
                 logs.extend(decoded.stderr)
@@ -180,7 +181,7 @@ def _hq_production_probe(output: str, peak: float, directory: Path) -> dict[str,
     }
     if output == "HLG" and checked["passed"]:
         decoded = subprocess.run([
-            "ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-frames:v", "1",
+            require_tool("ffmpeg"), "-v", "error", "-nostdin", "-i", str(path), "-frames:v", "1",
             "-pix_fmt", "yuv422p10le", "-f", "rawvideo", "pipe:1",
         ], capture_output=True, check=True, timeout=30).stdout
         result["max_luma_code"] = int(np.frombuffer(decoded, "<u2")[:width * height].max())
@@ -213,7 +214,8 @@ def prores_hq_capability(root: Path) -> dict[str, Any]:
         }
         from .encoding import available_encoders
 
-        if platform.system() != "Darwin" or not shutil.which("ffmpeg"):
+        executable = tool_path("ffmpeg")
+        if platform.system() != "Darwin" or not executable:
             evidence["reason"] = "ProRes 硬件编码需要 macOS 的 Apple VideoToolbox 与 FFmpeg。"
             return evidence
         directory = root / "capabilities" / ("prores-hq-" + identity[:16])
@@ -235,7 +237,7 @@ def prores_hq_capability(root: Path) -> dict[str, Any]:
                 tagged = ["-color_range", "tv", "-colorspace", "bt709",
                           "-color_primaries", "bt709", "-color_trc", "bt709"]
                 args = [
-                    "ffmpeg", "-v", "warning", "-nostdin", "-y", "-f", "rawvideo",
+                    executable, "-v", "warning", "-nostdin", "-y", "-f", "rawvideo",
                     "-pixel_format", "p210le", "-video_size", f"{width}x{height}",
                     "-framerate", "24", *tagged, "-i", "pipe:0", "-an",
                     "-c:v", "prores_videotoolbox", "-profile:v", "3",
@@ -246,7 +248,7 @@ def prores_hq_capability(root: Path) -> dict[str, Any]:
                 logs.extend(result.stderr)
                 result.check_returncode()
                 decoded = subprocess.run([
-                    "ffmpeg", "-v", "error", "-xerror", "-nostdin", "-i", str(target),
+                    executable, "-v", "error", "-xerror", "-nostdin", "-i", str(target),
                     "-an", "-pix_fmt", "yuv422p10le", "-f", "rawvideo", "pipe:1",
                 ], capture_output=True, timeout=30)
                 logs.extend(decoded.stderr)

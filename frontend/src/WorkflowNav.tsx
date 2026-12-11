@@ -1,3 +1,4 @@
+import { isDesktop } from "./desktop";
 import { Button } from "./components";
 
 export const WORKFLOW = [
@@ -23,7 +24,7 @@ export function WorkflowNav({
         <Button
           key={item.id}
           aria-current={step === item.id ? "page" : undefined}
-          title={`${item.label} (Shift+${index + 1})`}
+          title={`${item.label} (${isDesktop() ? "⌘" : "Shift+"}${index + 1})`}
           onClick={() => onChange(item.id)}
         >
           {item.label}

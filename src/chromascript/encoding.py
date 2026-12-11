@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -20,11 +19,12 @@ from numpy.typing import NDArray
 from .color import output_metadata, tags, video_tag_issue
 from .errors import ChromaError
 from .models import OUTPUT_ENCODINGS, DeliveryPreset, RenderSettings
+from .tools import require_tool, tool_path
 from .video_transport import VideoFrame, VideoPixelFormat
 
 
 def available_encoders() -> set[str]:
-    executable = shutil.which("ffmpeg")
+    executable = tool_path("ffmpeg")
     if not executable:
         return set()
     result = subprocess.run(
@@ -244,9 +244,7 @@ def command(preset: DeliveryPreset, settings: RenderSettings, destination: Path,
     # also covers legacy preset calls that bypass the configured-delivery UI.
     if issue := preset_tag_issue(preset):
         raise ChromaError("video_color_tags", issue)
-    executable = shutil.which("ffmpeg")
-    if not executable:
-        raise ChromaError("ffmpeg_unavailable", "Install FFmpeg and add it to PATH")
+    executable = require_tool("ffmpeg", "ffmpeg_unavailable", "Local FFmpeg is required for encoding")
     color_tags = _video_tags(preset)
     # H.273 transfer 4 is "bt470m" in filters/probe output and "gamma22" in
     # encoder options. Keep the verified tag canonical and adapt only this CLI spelling.
@@ -518,7 +516,7 @@ def encode(
     info = probe(path, on_process=on_process) if on_process is not None else probe(path)
     if preset.codec in {"h264_videotoolbox", "hevc_videotoolbox"}:
         trace = subprocess.run([
-            "ffmpeg", "-v", "info", "-i", str(path), "-map", "0:v:0", "-frames:v", "1",
+            args[0], "-v", "info", "-i", str(path), "-map", "0:v:0", "-frames:v", "1",
             "-c", "copy", "-bsf:v", "trace_headers", "-f", "null", "-",
         ], capture_output=True, text=True, timeout=30)
         expected_codes = dict(zip(("colour_primaries", "transfer_characteristics", "matrix_coefficients"),
@@ -562,7 +560,7 @@ def decode_audio_evidence(path: Path) -> dict[str, Any]:
     """Decode the actual muxed audio with bounded memory, not just container labels."""
     count, peak = 0, 0
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(["ffmpeg", "-v", "error", "-nostdin", "-err_detect", "explode",
+        process = subprocess.Popen([require_tool("ffmpeg"), "-v", "error", "-nostdin", "-err_detect", "explode",
             "-i", str(path), "-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1"],
             stdout=subprocess.PIPE, stderr=errors)
         try:
@@ -603,9 +601,7 @@ def strict_video_decode_evidence(
     path: Path, on_process: Callable[[subprocess.Popen[Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Fully decode the first video stream without accepting concealed bitstream errors."""
-    executable = shutil.which("ffmpeg")
-    if not executable:
-        raise ChromaError("ffmpeg_unavailable", "ffmpeg is required for strict video verification")
+    executable = require_tool("ffmpeg", "ffmpeg_unavailable", "ffmpeg is required for strict video verification")
     # A damaged stream can retain its advertised properties and frame count while
     # FFmpeg conceals missing references. Abort on decoder errors and discard frame
     # payloads; spill diagnostics to disk so malformed input cannot grow RAM usage.
@@ -638,9 +634,7 @@ def strict_video_decode_evidence(
 
 def probe(path: Path, count_frames: bool = True,
           on_process: Callable[[subprocess.Popen[Any]], None] | None = None) -> dict[str, Any]:
-    executable = shutil.which("ffprobe")
-    if not executable:
-        raise ChromaError("ffprobe_unavailable", "ffprobe is required for delivery verification")
+    executable = require_tool("ffprobe", "ffprobe_unavailable", "ffprobe is required for delivery verification")
     args = [executable, "-v", "error", "-show_streams", "-show_format", "-of", "json"]
     if count_frames:
         args += ["-count_frames"]
@@ -899,7 +893,7 @@ PROFILE_NAMES = {
 def pixel_format_info(name: str) -> dict[str, Any]:
     """Use the installed encoder's descriptor instead of inferring precision from a label."""
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_pixel_formats", "-of", "json"],
+        [require_tool("ffprobe"), "-v", "error", "-show_pixel_formats", "-of", "json"],
         capture_output=True,
         text=True,
         check=True,

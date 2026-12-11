@@ -141,7 +141,7 @@ def test_cli_mcp_share_native_create_and_upgrade(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     saved = json.loads(result.output)
     assert saved["scene"]["source_color_space"] == "ACEScg"
-    web = create_app(tmp_path)
+    web = create_app(tmp_path, browser_access=True)
     real_client = httpx.AsyncClient
     monkeypatch.setattr("chromascript.mcp_server.httpx.AsyncClient",
                         lambda **kw: real_client(transport=httpx.ASGITransport(app=web), **kw))
@@ -174,10 +174,7 @@ def test_cli_mcp_share_native_create_and_upgrade(tmp_path, monkeypatch):
             }})
             assert not result.is_error
             assert "ACES2065-1" in str(result)
-    with TestClient(web) as client:
-        token = client.get("/api/session").json()["token"]
-        monkeypatch.setattr("chromascript.mcp_server.endpoint",
-                            lambda root: {"url": "http://testserver", "token": token})
+    with TestClient(web):
         asyncio.run(check())
 
 

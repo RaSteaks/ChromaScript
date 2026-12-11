@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "python3 ../scripts/design_tokens.py && tsc --noEmit && vite build",
+    "build:shell": "vite build --config vite.shell.config.ts",
     "lint": "eslint src",
     "typecheck": "tsc --noEmit",
     "test:unit": "node --test unit/*.test.mjs",
@@ -22,6 +23,7 @@
     "@remotion/player": "4.0.535",
     "@remotion/renderer": "4.0.535",
     "@remotion/three": "4.0.535",
+    "@tauri-apps/api": "2.13.0",
     "@uiw/react-codemirror": "4.25.12",
     "esbuild": "0.28.2",
     "lucide-react": "^0.577.0",

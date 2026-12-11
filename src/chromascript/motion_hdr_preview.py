@@ -6,7 +6,6 @@ import base64
 import binascii
 import json
 import platform
-import shutil
 import subprocess
 import tempfile
 import threading
@@ -25,6 +24,7 @@ from .errors import ChromaError
 from .models import Model, MotionRate, MotionRenderSettings
 from .motion_color import MotionSourceSpace, decode_float_frame
 from .presets import builtins
+from .tools import require_tool
 
 _encoder = threading.BoundedSemaphore(1)
 
@@ -141,9 +141,7 @@ def encode_hdr_preview_binary(request: HDRPreviewHeader, payload: bytes | bytear
 
 
 def _encode(request: HDRPreviewHeader, payload: bytes | bytearray) -> dict[str, Any]:
-    probe_executable = shutil.which("ffprobe")
-    if not probe_executable:
-        raise ChromaError("hdr_preview_unavailable", "HDR 预览需要本机 FFmpeg 和 ffprobe。")
+    probe_executable = require_tool("ffprobe", "hdr_preview_unavailable", "HDR 预览需要本机 FFmpeg 和 ffprobe。")
     pixels = payload if request.input_format == "p010-pq" else bytearray()
     hardware_key = (request.width, request.height, request.fps.numerator, request.fps.denominator)
     if request.input_format == "p010-pq":

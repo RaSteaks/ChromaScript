@@ -373,7 +373,7 @@ def test_legacy_openrouter_fingerprint_and_explicit_retry(tmp_path, provider):
 
 
 def test_http_mcp_cli_openai_parity(tmp_path, realtime, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("Transports")["project"]["id"]
     args = {
@@ -401,10 +401,6 @@ def test_http_mcp_cli_openai_parity(tmp_path, realtime, monkeypatch):
             json={"provider": SECRET},
         )
         assert bad_config.status_code == 422 and SECRET not in bad_config.text
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

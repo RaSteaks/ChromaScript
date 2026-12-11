@@ -1,3 +1,4 @@
+import { isDesktop, pickDirectory } from "./desktop";
 import { useState } from "react";
 import { FolderOpen, FolderSearch } from "lucide-react";
 import { call } from "./api";
@@ -24,6 +25,15 @@ export function FolderPickerButton({
     setError("");
     onPickingChange?.(true);
     try {
+      if (isDesktop()) {
+        const directory = await pickDirectory({
+          title: "选择导出文件夹",
+          defaultPath: initialDirectory || undefined,
+          buttonLabel: "选择",
+        });
+        if (directory) onSelected(directory);
+        return;
+      }
       const reply = await call<{
         cancelled: boolean;
         directory: string | null;
@@ -41,10 +51,10 @@ export function FolderPickerButton({
   return (
     <div className="export-folder-action">
       <Button
-        disabled={disabled || picking || !available}
+        disabled={disabled || picking || (!available && !isDesktop())}
         aria-busy={picking}
         title={
-          available
+          available || isDesktop()
             ? "打开系统文件夹选择器"
             : "当前服务未提供文件夹选择器，可直接输入路径。"
         }

@@ -20,13 +20,14 @@ from pydantic import Field
 from .color import color_info
 from .errors import ChromaError
 from .models import MotionRate, MotionRenderSettings
-from .motion import FRONTEND, SDR_RUNTIME, MotionSpec, browser_executable, motion_identity
+from .motion import MotionSpec, browser_executable, motion_identity
 from .motion_color import decode_float_frame
 from .motion_render import render_float_frames
 from .operations import Input
 from .preview import preview_png
 from .sequence import WorkKind
 from .store import canonical
+from .tools import motion_command, motion_runtime_root, require_tool
 
 if TYPE_CHECKING:
     from .service import Service
@@ -90,11 +91,12 @@ def _motion_tiles(
     scale = min(1.0, dimension / max(spec.width, spec.height))
     width, rows = (max(1, int(side * scale + 0.5)) for side in (spec.width, spec.height))
     if spec.engine == "remotion-sdr-v1":
+        runtime = motion_runtime_root()
         images = directory / "screenshots"
         try:
             result = subprocess.run(
-                ["node", str(SDR_RUNTIME), "frames"],
-                cwd=FRONTEND,
+                motion_command(runtime, "sdr-runtime.mjs", "frames"),
+                cwd=runtime,
                 capture_output=True,
                 input=canonical(
                     {
@@ -157,9 +159,10 @@ def work_thumbnails(
             raise ChromaError("frame_bounds", "缩略图帧索引超出作品范围。")
         browser = motion.engine != "python-float-v1"
         if browser:
-            executable = browser_executable()
-            if not executable:
-                raise ChromaError("thumbnail_browser", "找不到本地动画渲染浏览器。")
+            from . import motion_render
+
+            driver = motion_render.RUNTIME if motion.engine == "three-float-v1" else None
+            executable = str(driver) if driver else require_tool("chrome", "thumbnail_browser", "找不到本地动画渲染浏览器。")
             identity["browser"] = (executable, Path(executable).stat().st_mtime_ns)
 
     work = {"kind": kind, "id": work_id}

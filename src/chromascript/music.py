@@ -27,6 +27,7 @@ from .encoding import probe
 from .errors import ChromaError
 from .images import file_hash
 from .store import canonical
+from .tools import require_tool, tool_path
 
 MAX_SOUNDFONT_BYTES = 512 * 1024**2
 RENDER_TIMEOUT = 300
@@ -54,7 +55,7 @@ def run_process(args: list[str], timeout: int) -> subprocess.CompletedProcess[st
 
 
 def music_environment() -> dict[str, Any]:
-    executable = shutil.which("fluidsynth")
+    executable = tool_path("fluidsynth")
     version, reason = None, None
     if executable:
         try:
@@ -64,7 +65,7 @@ def music_environment() -> dict[str, Any]:
         except ChromaError as exc:
             reason = str(exc)
     else:
-        reason = "Install FluidSynth locally and make fluidsynth available on PATH"
+        reason = "Install FluidSynth locally or set CHROMASCRIPT_FLUIDSYNTH to its executable"
     return {
         "available": executable is not None and version is not None and reason is None,
         "executable": executable,
@@ -300,9 +301,7 @@ def render_music(path: Path, source_path: str, score: MusicScore) -> dict[str, A
     runtime = music_environment()
     if not runtime["available"]:
         raise ChromaError("fluidsynth_unavailable", runtime["unavailable_reason"])
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise ChromaError("ffmpeg_unavailable", "FFmpeg is required to verify music output")
+    ffmpeg = require_tool("ffmpeg", "ffmpeg_unavailable", "FFmpeg is required to verify music output")
     # Three PCM intermediates plus a bounded SoundFont snapshot and release-tail allowance.
     needed = samples(score.duration_seconds) * 24 + MAX_SOUNDFONT_BYTES + 64 * 1024**2
     if shutil.disk_usage(path.parent).free < needed:

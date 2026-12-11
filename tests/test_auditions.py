@@ -125,7 +125,7 @@ def test_invalid_sources_ranges_silence_and_parent(listening):
 
 def test_three_transports_share_blind_projection_and_schemas(listening, monkeypatch):
     service, pid, _, args = listening
-    web = create_app(service.store.root)
+    web = create_app(service.store.root, browser_access=True)
     with TestClient(web, base_url="http://127.0.0.1:8765") as http:
         token = http.get("/api/session").json()["token"]
         headers = {"Authorization": "Bearer " + token}
@@ -134,7 +134,6 @@ def test_three_transports_share_blind_projection_and_schemas(listening, monkeypa
         round = response.json()
         read = {"project_id": pid, "audition_id": round["id"]}
         expected = http.post("/api/operations/get_audition", json=read, headers=headers).json()
-        monkeypatch.setattr("chromascript.mcp_server.endpoint", lambda _: {"url": "http://127.0.0.1:8765", "token": token})
         client_type = httpx.AsyncClient
         monkeypatch.setattr("chromascript.mcp_server.httpx.AsyncClient", lambda **kw: client_type(transport=httpx.ASGITransport(app=web), **kw))
         async def check():

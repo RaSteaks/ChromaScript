@@ -79,7 +79,7 @@ def test_4k_prores_budget_uses_frame_count_and_allows_screenshot_disk_space(tmp_
     service = Service(tmp_path / "workspace")
     # Regression: this 9m20s UHD60 clip previously required 1.22 TiB and
     # incorrectly refused the user's 421.78 GiB of available disk space.
-    monkeypatch.setattr("chromascript.motion.shutil.disk_usage", lambda _: SimpleNamespace(free=421 * 1024**3))
+    monkeypatch.setattr("chromascript.motion_storage.shutil.disk_usage", lambda _: SimpleNamespace(free=421 * 1024**3))
     monkeypatch.setattr("chromascript.motion.motion_environment", lambda: {"render_available": True})
     monkeypatch.setattr("chromascript.motion.motion_identity", lambda: {"test": True})
     monkeypatch.setattr("chromascript.motion.psutil.virtual_memory", lambda: SimpleNamespace(available=64 * 1024**3))
@@ -101,7 +101,7 @@ def test_4k_prores_budget_uses_frame_count_and_allows_screenshot_disk_space(tmp_
     saved = service.create_motion_scene(pid, spec=spec)
     job = service.submit_motion_render(saved["record"]["id"], saved["revision_id"], "budget", output=output)["job"]
     assert job["status"] == "queued"  # Do not dispatch or launch a browser.
-    monkeypatch.setattr("chromascript.motion.shutil.disk_usage", lambda _: SimpleNamespace(free=100 * 1024**3))
+    monkeypatch.setattr("chromascript.motion_storage.shutil.disk_usage", lambda _: SimpleNamespace(free=100 * 1024**3))
     with pytest.raises(ChromaError, match="足够空间"):
         service.submit_motion_render(saved["record"]["id"], saved["revision_id"], "too-small", output=output)
 

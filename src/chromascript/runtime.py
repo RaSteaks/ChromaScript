@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -11,34 +12,71 @@ from typing import Any
 
 import httpx
 
+from .config import read_config
 from .errors import ChromaError
+from .project_storage import inspect_workspace
 
 
 def endpoint(root: Path) -> dict[str, Any]:
     try:
         info = json.loads((root / "server.json").read_text())
-        if info["workspace"] != str(root.resolve()):
+        if not isinstance(info, dict) or info.get("workspace") != str(root.resolve()):
             raise ValueError("Workspace mismatch")
+        # Discovery files are data from the selected folder. Only the literal
+        # loopback origin written by serve may receive native credentials.
+        match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})", str(info.get("url", "")))
+        if (not match or not 1 <= int(match[1]) <= 65535
+                or type(info.get("pid")) is not int or info["pid"] <= 0
+                or not isinstance(info.get("token"), str) or not info["token"]):
+            raise ValueError("Invalid daemon record")
         return info
     except (OSError, ValueError, KeyError) as exc:
         raise ChromaError("daemon_offline", "Start chromascript serve for this workspace") from exc
 
 
-def healthy(root: Path) -> bool:
+def verify_health(info: dict[str, Any], response: httpx.Response) -> None:
+    """Check the unauthenticated response against the exact record used for the POST."""
     try:
-        info = endpoint(root)
-        result = httpx.get(info["url"] + "/health", timeout=0.8)
-        return result.is_success and result.json().get("workspace") == str(root.resolve())
-    except (ChromaError, httpx.HTTPError, ValueError):
-        return False
+        health = response.json() if response.is_success else None
+    except ValueError:
+        health = None
+    if isinstance(health, dict) and health.get("workspace") == info["workspace"]:
+        if type(health.get("pid")) is int and health["pid"] == info["pid"]:
+            return
+        # Pre-desktop daemons reported their workspace but no process ID.
+        if "pid" not in health and "desktop_protocol" not in health and "desktop_protocol" not in info:
+            return
+    raise ChromaError("daemon_offline", "Local listener does not match this workspace service")
+
+
+def live_endpoint(root: Path) -> dict[str, Any]:
+    info = endpoint(root)
+    try:
+        response = httpx.get(info["url"] + "/health", timeout=0.8, trust_env=False)
+    except httpx.HTTPError as exc:
+        raise ChromaError("daemon_offline", "Local service health check failed") from exc
+    verify_health(info, response)
+    return info
 
 
 def ensure_daemon(root: Path) -> dict[str, Any]:
     root = root.resolve()
-    if healthy(root):
-        return endpoint(root)
-    root.mkdir(parents=True, exist_ok=True)
-    with (root / "daemon.log").open("ab") as log:
+    try:
+        return live_endpoint(root)
+    except ChromaError:
+        pass
+    config = read_config()
+    # Ports are workspace-specific: an explicit CLI workspace must not take over
+    # the port configured for another desktop window.
+    port = config.port if config and config.port and config.workspace == root else 8765
+    if inspect_workspace(root) == "new":
+        from .store import Store
+
+        # Establish the same workspace schema as serve before creating daemon.log,
+        # so the child can distinguish our bootstrap log from an unrelated file.
+        Store(root)
+    log_path = root / "daemon.log"
+    with log_path.open("ab") as log:
         # Match manual serve's fixed web address; never silently choose a random port.
         subprocess.Popen(
             [
@@ -49,7 +87,7 @@ def ensure_daemon(root: Path) -> dict[str, Any]:
                 str(root),
                 "serve",
                 "--port",
-                "8765",
+                str(port),
             ],
             stdout=log,
             stderr=log,
@@ -57,8 +95,10 @@ def ensure_daemon(root: Path) -> dict[str, Any]:
         )
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        if healthy(root):
-            return endpoint(root)
+        try:
+            return live_endpoint(root)
+        except ChromaError:
+            pass
         time.sleep(0.2)
     raise ChromaError("daemon_start", "Daemon did not become ready; inspect workspace/daemon.log")
 
@@ -66,22 +106,38 @@ def ensure_daemon(root: Path) -> dict[str, Any]:
 def call(
     root: Path, name: str, arguments: dict[str, Any], autostart: bool = True
 ) -> dict[str, Any]:
-    info = ensure_daemon(root) if autostart else endpoint(root)
-    response = httpx.post(
-        info["url"] + "/api/operations/" + name.removeprefix("chromascript."),
-        json=arguments,
-        headers={"Authorization": "Bearer " + info["token"]},
-        # Native selection is user-paced and writes nothing. Allow the same
-        # dialog lifetime on CLI/MCP as on the browser transport.
-        # User-selected local copies/ZIPs may outlast a request timeout; exclusive
-        # destination creation prevents a retry from overwriting the first export.
-        timeout=(
-            httpx.Timeout(60, read=None)
-            # Output frame reviews, audition preparation and generation enforce their own processing timeouts.
-            if name.removeprefix("chromascript.") in {"render_motion_output_preview", "render_motion_frame", "render_work_thumbnails", "export_artifact", "export_project_folder", "migrate_workspace_storage", "create_audition", "create_audio", "import_audio", "create_music", "inspect_soundfont", "review_audio", "generate_speech", "generate_music", "analyze_media"}
-            else 330 if name.removeprefix("chromascript.") == "choose_export_directory" else 60
-        ),
-    )
+    operation = name.removeprefix("chromascript.")
+    try:
+        info = live_endpoint(root)
+    except ChromaError:
+        if not autostart:
+            raise
+        # Discovery is read-only, including when a different service has reused the port.
+        info = ensure_daemon(root)
+
+    def post(server: dict[str, Any]) -> httpx.Response:
+        return httpx.post(
+            server["url"] + "/api/operations/" + operation,
+            json=arguments,
+            headers={"Authorization": "Bearer " + server["token"]},
+            trust_env=False,
+            # Native dialogs are user-paced. Exports and model calls enforce their
+            # own timeouts and may legitimately outlast a normal operation read.
+            timeout=(
+                httpx.Timeout(60, read=None)
+                if operation in {"render_motion_output_preview", "render_motion_frame", "render_work_thumbnails", "export_artifact", "export_project_folder", "migrate_workspace_storage", "create_audition", "create_audio", "import_audio", "create_music", "inspect_soundfont", "review_audio", "generate_speech", "generate_music", "analyze_media"}
+                else 330 if operation == "choose_export_directory" else 60
+            ),
+        )
+
+    try:
+        response = post(info)
+    except httpx.ConnectError:
+        if not autostart:
+            raise
+        # Only failure to establish the connection proves the request never
+        # reached the service. Re-read its port/token after a restart, once.
+        response = post(ensure_daemon(root))
     data = response.json()
     if not response.is_success:
         error = data.get("error", {})

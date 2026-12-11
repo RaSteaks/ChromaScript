@@ -9,24 +9,26 @@ from typing import Annotated
 
 import typer
 
+from .config import resolve_workspace
 from .errors import ChromaError
 from .runtime import call, ensure_daemon
 
 app = typer.Typer(no_args_is_help=True)
-workspace = Path.cwd() / "workspace"
+workspace: Path
 
 
 @app.callback()
 def configure(
-    directory: Annotated[Path, typer.Option("--workspace", "-w")] = Path("workspace"),
+    directory: Annotated[Path | None, typer.Option("--workspace", "-w")] = None,
 ) -> None:
     global workspace
-    workspace = directory.expanduser().resolve()
+    workspace = resolve_workspace(directory)
 
 
 @app.command()
 def serve(
     port: int = 8765,
+    dev_browser_access: Annotated[bool, typer.Option("--dev-browser-access", help="Allow direct browser access for local development.")] = False,
     # Keep old launch scripts parseable; export selection no longer requires grants.
     export_root: Annotated[list[Path] | None, typer.Option("--export-root", help="Legacy compatibility; export directories need no allowlist")] = None,
 ) -> None:
@@ -35,12 +37,6 @@ def serve(
 
     from .api import create_app
 
-    if port == 0:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-    application = create_app(workspace, port, export_root)
-
     class LocalServer(uvicorn.Server):
         async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
             # Close notification streams before Uvicorn waits for HTTP requests;
@@ -48,9 +44,33 @@ def serve(
             application.state.job_events.close()
             await super().shutdown(sockets)
 
-    LocalServer(uvicorn.Config(
-        application, host="127.0.0.1", port=port, log_level="info"
-    )).run()
+    # Claim the port before lifespan publishes server.json. A failed contender
+    # must never replace discovery, including when another workspace reuses it.
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind(("127.0.0.1", port))
+            listener.listen()
+        except OSError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from exc
+        port = listener.getsockname()[1]
+        application = create_app(workspace, port, export_root, browser_access=dev_browser_access)
+        LocalServer(uvicorn.Config(
+            application, host="127.0.0.1", port=port, log_level="info"
+        )).run(sockets=[listener])
+
+
+@app.command("inspect-workspace", hidden=True)
+def inspect_workspace_folder() -> None:
+    """Read-only preflight for the native folder picker, before switching services."""
+    from .project_storage import inspect_workspace
+
+    try:
+        typer.echo(inspect_workspace(workspace))
+    except (ChromaError, OSError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
 
 
 @app.command()
@@ -61,7 +81,7 @@ def mcp(
     from .mcp_server import create_mcp
 
     ensure_daemon(workspace)
-    create_mcp(workspace, claude_channel=claude_channel).run(transport="stdio")
+    create_mcp(workspace, claude_channel=claude_channel, autostart=True).run(transport="stdio")
 
 
 @app.command("call")

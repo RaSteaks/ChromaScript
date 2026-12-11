@@ -216,7 +216,7 @@ def test_limits_and_adjacent_notes():
 
 def test_inspect_headers_without_fluidsynth(project, font, monkeypatch, tmp_path):
     service, _ = project
-    monkeypatch.setattr("chromascript.music.shutil.which", lambda name: None)
+    monkeypatch.setattr("chromascript.music.tool_path", lambda name: None)
     info = execute(service, "inspect_soundfont", {"soundfont_path": str(font)})
     assert info["sha256"] == hashlib.sha256(font.read_bytes()).hexdigest()
     assert info["presets"][-1] == {"name": "Test Bank", "bank": 129, "program": 7}
@@ -349,23 +349,19 @@ def test_timeout_and_discovery_failure(monkeypatch):
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired("fluidsynth", 5)
 
-    monkeypatch.setattr("chromascript.music.shutil.which", lambda _: "/fluidsynth")
+    monkeypatch.setattr("chromascript.music.tool_path", lambda _: "/fluidsynth")
     monkeypatch.setattr("chromascript.music.subprocess.run", timeout)
     assert music_environment()["available"] is False
 
 
 @pytest.mark.skipif(not shutil.which("fluidsynth"), reason="FluidSynth is optional")
 def test_cli_mcp_http_parity(tmp_path, font, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     with TestClient(web, base_url="http://127.0.0.1:8765") as http:
         token = http.get("/api/session").json()["token"]
         headers = {"Authorization": "Bearer " + token}
         pid = service.create_project("Transports")["project"]["id"]
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         original_client = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

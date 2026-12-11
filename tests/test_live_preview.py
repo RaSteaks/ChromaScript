@@ -261,7 +261,7 @@ def test_interactive_code_pipeline_cache_is_bounded(renderer):
 
 @pytest.mark.gpu
 def test_http_live_preview_uses_shared_strict_contract(tmp_path, renderer):
-    app = create_app(tmp_path)
+    app = create_app(tmp_path, browser_access=True)
     app.state.service._renderer = renderer
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
         token = client.get("/api/session").json()["token"]

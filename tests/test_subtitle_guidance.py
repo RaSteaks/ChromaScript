@@ -16,7 +16,7 @@ from chromascript.operations import execute
 
 
 def test_subtitle_guidance_transports_and_prompts(tmp_path, monkeypatch):
-    web = create_app(tmp_path)
+    web = create_app(tmp_path, browser_access=True)
     real_client = httpx.AsyncClient
     with TestClient(web, base_url="http://127.0.0.1:8765") as http:
         session = http.get("/api/session").json()
@@ -44,10 +44,6 @@ def test_subtitle_guidance_transports_and_prompts(tmp_path, monkeypatch):
         assert (tmp_path / "http.srt").read_text(encoding="utf-8") == expected_srt
 
         # Replace only the transport: MCP still executes the actual HTTP operation.
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda root: {"url": "http://testserver", "token": session["token"]},
-        )
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",
             lambda **kwargs: real_client(transport=httpx.ASGITransport(app=web), **kwargs),

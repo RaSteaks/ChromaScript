@@ -1,3 +1,4 @@
+import { useCommand } from "./commands";
 import {
   isValidElement,
   useEffect,
@@ -356,6 +357,7 @@ export function PreviewPanel({
   children,
   className = "",
   active = true,
+  command = false,
   ref,
 }: {
   label: string;
@@ -363,6 +365,7 @@ export function PreviewPanel({
   children: ReactNode;
   className?: string;
   active?: boolean;
+  command?: boolean;
   ref?: Ref<PreviewPanelHandle>;
 }) {
   const panel = useRef<HTMLElement>(null);
@@ -370,6 +373,11 @@ export function PreviewPanel({
   const restoreFocus = useRef<number | null>(null);
   const [expanded, setExpanded] = useState(false);
   const open = expanded && active;
+  // The menu and inline button expand the same mounted media and transport.
+  useCommand("view.expandMonitor", () => setExpanded((value) => !value), {
+    when: command && active,
+    checked: open,
+  });
   useImperativeHandle(ref, () => ({ close: () => setExpanded(false) }), []);
   useEffect(() => {
     if (!active) setExpanded(false);

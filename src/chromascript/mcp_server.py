@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 from .documentation import DOCUMENTS
 from .errors import ChromaError
 from .operations import REGISTRY, catalogue
-from .runtime import endpoint
+from .runtime import endpoint, ensure_daemon, verify_health
 
 
 def _channel_message(item: dict[str, Any]) -> dict[str, Any]:
@@ -51,18 +51,40 @@ def _channel_message(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _push_feedback(root: Path, connection: Connection) -> None:
+async def _post_operation(
+    client: httpx.AsyncClient, root: Path, name: str, args: dict[str, Any], *,
+    timeout: float | httpx.Timeout, autostart: bool,
+) -> httpx.Response:
+    async def post(info: dict[str, Any]) -> httpx.Response:
+        return await client.post(info["url"] + "/api/operations/" + name, json=args,
+                                 headers={"Authorization": "Bearer " + info["token"]}, timeout=timeout)
+
+    # A stdio session can outlive the shell-owned service. Keep normal requests
+    # cancellable and retry only a connection that never carried an operation.
+    try:
+        info = endpoint(root)
+        verify_health(info, await client.get(info["url"] + "/health", timeout=0.8))
+    except (ChromaError, httpx.ConnectError, httpx.TimeoutException):
+        if not autostart:
+            raise
+        info = await asyncio.to_thread(ensure_daemon, root)
+    try:
+        return await post(info)
+    except httpx.ConnectError:
+        if not autostart:
+            raise
+        return await post(await asyncio.to_thread(ensure_daemon, root))
+
+
+async def _push_feedback(root: Path, connection: Connection, *, autostart: bool) -> None:
     cursor: int | None = None
     delay = 1
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(trust_env=False) as client:
 
         async def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
-            info = endpoint(root)
-            response = await client.post(
-                info["url"] + "/api/operations/" + name,
-                json=args,
+            response = await _post_operation(
+                client, root, name, args, autostart=autostart,
                 timeout=httpx.Timeout(60, read=None) if name == "wait_for_clip_feedback" else 60,
-                headers={"Authorization": "Bearer " + info["token"]},
             )
             response.raise_for_status()
             return response.json()
@@ -98,7 +120,7 @@ async def _stop_feedback(task: asyncio.Task[None]) -> None:
         await task
 
 
-def create_mcp(root: Path, *, claude_channel: bool = False) -> MCPServer:
+def create_mcp(root: Path, *, claude_channel: bool = False, autostart: bool = False) -> MCPServer:
     server = MCPServer(
         "ChromaScript",
         log_level="WARNING",
@@ -137,7 +159,7 @@ def create_mcp(root: Path, *, claude_channel: bool = False) -> MCPServer:
             # stack owns the poller, independent of individual tools/calls.
             connection = ctx.session._connection
             if connection.initialized.is_set() and connection.has_standalone_channel and "clip_feedback" not in connection.state:
-                task = asyncio.create_task(_push_feedback(root, connection))
+                task = asyncio.create_task(_push_feedback(root, connection, autostart=autostart))
                 connection.state["clip_feedback"] = task
                 connection.exit_stack.push_async_callback(_stop_feedback, task)
         return result
@@ -150,16 +172,15 @@ def create_mcp(root: Path, *, claude_channel: bool = False) -> MCPServer:
 
     def register(name: str, model: type[BaseModel], description: str) -> None:
         async def invoke(request):
-            info = endpoint(root)
             # Output frame reviews, audition preparation, generation and exports must not time out while their exclusive
             # destination is still being written by the shared service.
             timeout = httpx.Timeout(60, read=None) if name in {"wait_for_clip_feedback", "render_motion_output_preview", "render_motion_frame", "render_work_thumbnails", "export_artifact", "export_project_folder", "migrate_workspace_storage", "create_audition", "create_audio", "import_audio", "create_music", "inspect_soundfont", "review_audio", "generate_speech", "generate_music", "analyze_media"} else httpx.Timeout(60)
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                response = await client.post(
-                    info["url"] + "/api/operations/" + name,
+            async with httpx.AsyncClient(trust_env=False) as client:
+                response = await _post_operation(
+                    client, root, name,
                     # Keep nested explicit-field intent identical to direct HTTP.
-                    json=request.model_dump(mode="json", exclude_unset=True),
-                    headers={"Authorization": "Bearer " + info["token"]},
+                    request.model_dump(mode="json", exclude_unset=True),
+                    autostart=autostart, timeout=timeout,
                 )
             data = response.json()
             images = data.pop("images", [])
@@ -210,13 +231,8 @@ def create_mcp(root: Path, *, claude_channel: bool = False) -> MCPServer:
         return await resource_call("get_artifact", {"artifact_id": artifact_id})
 
     async def resource_call(name: str, args: dict[str, Any]) -> str:
-        info = endpoint(root)
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                info["url"] + "/api/operations/" + name,
-                json=args,
-                headers={"Authorization": "Bearer " + info["token"]},
-            )
+        async with httpx.AsyncClient(trust_env=False) as client:
+            response = await _post_operation(client, root, name, args, timeout=30, autostart=autostart)
             response.raise_for_status()
         return json.dumps(response.json(), ensure_ascii=False)
 

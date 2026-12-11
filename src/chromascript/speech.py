@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shlex
-import shutil
 import threading
 import time
 import wave
@@ -34,6 +33,7 @@ from .errors import ChromaError
 from .images import file_hash
 from .operations import Input, operation
 from .store import Store, canonical, now
+from .tools import tool_path
 
 ENDPOINT = "https://openrouter.ai/api/v1/audio/speech"
 DEFAULT_MODEL = "google/gemini-3.8-flash-tts"
@@ -423,7 +423,7 @@ class SpeechOperations(AudioOperations):
                 raise ChromaError(kind + "_config", "Set a valid " + key_name + " in local .env")
             # Names and reference descriptions also flow into durable metadata.
             assert_no_secret({"name": name, "inputs": inputs}, api_secrets(values))
-            if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            if not tool_path("ffmpeg") or not tool_path("ffprobe"):
                 raise ChromaError(
                     "ffmpeg_unavailable", "FFmpeg and ffprobe are required before paid generation"
                 )

@@ -121,7 +121,7 @@ def test_picker_rejects_ambiguous_nonfinite_unsupported_and_alpha_inputs(payload
 
 
 def test_http_cli_and_mcp_share_picker_contract(tmp_path, monkeypatch):
-    application = create_app(tmp_path)
+    application = create_app(tmp_path, browser_access=True)
     arguments = {"request": {"oklch": {"lightness": 0.65, "chroma": 0.15, "hue": 270}}}
     with TestClient(application, base_url="http://127.0.0.1:8765") as client:
         token = client.get("/api/session").json()["token"]

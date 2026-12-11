@@ -206,7 +206,7 @@ def test_invalid_audio_scope_ranges_and_changed_source_never_upload(project, pro
 
 
 def test_http_cli_mcp_parity_and_validation_privacy(tmp_path, provider, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("Analysis transports")["project"]["id"]
     args = {
@@ -223,10 +223,6 @@ def test_http_cli_mcp_parity_and_validation_privacy(tmp_path, provider, monkeypa
         bad = {**args, "request": {"prompt": "x", "api_key": "PRIVATE-KEY"}}
         invalid = http.post("/api/operations/analyze_media", json=bad, headers=headers)
         assert invalid.status_code == 422 and "PRIVATE-KEY" not in invalid.text
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

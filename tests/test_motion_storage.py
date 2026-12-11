@@ -245,7 +245,7 @@ def test_zip64_stream_http_cli_and_mcp_without_server_archive(float_job, tmp_pat
     service, job, bundle, _, _ = float_job
     run(service.store.root, job["id"])
     artifact = archive_of(service, job)
-    web = create_app(service.store.root)
+    web = create_app(service.store.root, browser_access=True)
     client = TestClient(web)
     session = client.get("/api/session").json()
     url = f"/api/artifacts/{artifact['id']}?download=1"
@@ -291,6 +291,8 @@ def test_zip64_stream_http_cli_and_mcp_without_server_archive(float_job, tmp_pat
         lambda root: {
             "url": "http://testserver",
             "token": session["token"],
+            "pid": client.get("/health").json()["pid"],
+            "workspace": str(service.store.root),
         },
     )
     monkeypatch.setattr(
@@ -370,7 +372,7 @@ def test_disk_precheck_uses_destination_volume(float_job, monkeypatch):
         seen.append(path)
         return SimpleNamespace(free=0 if path == bundle.target.parent else 10**12)
 
-    monkeypatch.setattr("chromascript.motion.shutil.disk_usage", disk_usage)
+    monkeypatch.setattr("chromascript.motion_storage.shutil.disk_usage", disk_usage)
     with pytest.raises(ChromaError, match="导出盘"):
         service.submit_motion_render(
             job["scene_id"],

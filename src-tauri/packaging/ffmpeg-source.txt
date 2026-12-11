@@ -1,0 +1,16 @@
+ChromaScript includes the unmodified FFmpeg and ffprobe 9.1 arm64 executables
+built by Martin Riedl on 20 November 2026 (build 1795207104). This build is
+GPL version 3 or later. The runtime includes the license text. MANIFEST.json
+records the download and executable SHA-256 values.
+
+FFmpeg source for this release
+https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+
+Exact release build scripts, dependency download locations, patches and options
+https://git.martin-riedl.de/ffmpeg/build-script/src/commit/78d7b7d9ff77fe8442c727636c0386a8a23b6adf
+
+Publisher's component versions and configure arguments for these binaries
+https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/versions.txt
+
+The build script's version and script directories identify and download the
+corresponding third-party source, including x264, x265 4.2 and zimg 3.0.6.

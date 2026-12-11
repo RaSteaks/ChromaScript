@@ -46,7 +46,7 @@ test("ACEScct intermediate sampling, stale drafts and submission; accessibility"
   // Capture the real capability/formula response before substituting sample-task
   // transport, so the deliverable screenshot does not present mock measurements.
   await page.locator(".motion-export").screenshot({
-    path: "../workspace/diagnostics/intermediate-output.png",
+    path: test.info().outputPath("intermediate-output.png"),
   });
   const output = {
     master_bit_depth: null,
@@ -160,7 +160,7 @@ test("ACEScct intermediate sampling, stale drafts and submission; accessibility"
   await video.press("Escape");
   await expect(video).toBeFocused();
   await panel.screenshot({
-    path: "../workspace/diagnostics/intermediate-desktop.png",
+    path: test.info().outputPath("intermediate-desktop.png"),
   });
   await page.setViewportSize({ width: 390, height: 844 });
   await panel.scrollIntoViewIfNeeded();
@@ -174,7 +174,7 @@ test("ACEScct intermediate sampling, stale drafts and submission; accessibility"
       .violations,
   ).toEqual([]);
   await panel.screenshot({
-    path: "../workspace/diagnostics/intermediate-mobile.png",
+    path: test.info().outputPath("intermediate-mobile.png"),
   });
   expect((await call("list_jobs", { project_id: project.id })).total).toBe(0);
 });

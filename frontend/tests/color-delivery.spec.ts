@@ -1,3 +1,4 @@
+import { recordedPreview } from "./recorded-preview";
 import { expect, test } from "./thumbnail-fixture";
 import { mkdirSync } from "node:fs";
 import type { Artifact, Job, SceneReply } from "../src/types";
@@ -22,20 +23,27 @@ test("motion preview requires verified sRGB pixels and tags regardless of filena
     project_id: project.id,
     template_id: "gradient",
   });
-  const { job } = await call<{ job: Job }>("render_preview", {
-    scene_id: scene.record.id,
-    settings: { width: 32, height: 32, frames: 2, samples: 1 },
-  });
-  await expect
-    .poll(
-      async () =>
-        (await call<{ job: Job }>("get_job", { job_id: job.id })).job.status,
-      { timeout: 20000 },
-    )
-    .toBe("completed");
-  const completed = await call<{ job: Job; artifacts: Artifact[] }>("get_job", {
-    job_id: job.id,
-  });
+  async function renderPreview() {
+    const { job } = await call<{ job: Job }>("render_preview", {
+      scene_id: scene.record.id,
+      settings: { width: 32, height: 32, frames: 2, samples: 1 },
+    });
+    await expect
+      .poll(
+        async () =>
+          (await call<{ job: Job }>("get_job", { job_id: job.id })).job.status,
+        { timeout: 20000 },
+      )
+      .toBe("completed");
+    return call<{ job: Job; artifacts: Artifact[] }>("get_job", {
+      job_id: job.id,
+    });
+  }
+  const fixture = process.env.CHROMASCRIPT_RECORDED_PREVIEW;
+  const completed = fixture
+    ? await recordedPreview(page, fixture, project.id, scene)
+    : await renderPreview();
+  const { job } = completed;
   const video = completed.artifacts.find((a) => a.kind === "video")!;
   const verified = video.metadata.verification as {
     passed: boolean;
@@ -122,7 +130,7 @@ test("motion preview requires verified sRGB pixels and tags regardless of filena
         "src",
         "/api/artifacts/" + video.id,
       );
-      // Confirm Chrome can decode the real sRGB MP4, beyond merely mounting a URL.
+      // Confirm the browser can decode the real sRGB MP4, beyond merely mounting a URL.
       await expect
         .poll(() =>
           page

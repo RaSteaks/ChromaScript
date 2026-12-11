@@ -138,6 +138,7 @@ def test_sparse_sdr_uses_one_screenshot_batch(tmp_path, monkeypatch):
             Image.new("RGBA", (64, 36), (frame, 50, 70, 85)).save(folder / f"frame-{frame:04}.png")
         return subprocess.CompletedProcess(command, 0, "", "")
 
+    monkeypatch.setenv("CHROMASCRIPT_CHROME", "/usr/bin/false")
     monkeypatch.setattr(thumbnails.subprocess, "run", screenshots)
     tiles = thumbnails._motion_tiles(spec, tmp_path, [30, 0, 12], 36)
     assert len(requests) == 1 and requests[0]["frame_indices"] == [30, 0, 12]
@@ -190,7 +191,7 @@ def test_concurrent_browser_cache_misses_share_the_workspace_slot(tmp_path, monk
             raise
 
     monkeypatch.setattr(fcntl, "flock", observe_lock)
-    monkeypatch.setattr(thumbnails, "browser_executable", lambda: __file__)
+    monkeypatch.setenv("CHROMASCRIPT_CHROME", "/usr/bin/false")
     monkeypatch.setattr(thumbnails, "_motion_tiles", mock_browser)
     with ThreadPoolExecutor(2) as pool:
         first = pool.submit(execute, service, OP, args)

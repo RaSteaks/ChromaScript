@@ -4,7 +4,7 @@
 
 **用代码创作画面，在本机完成预览、色彩管理与交付。**
 
-ACES 2.0 程序化视频工作台 · 网页 / MCP / CLI 三端同源 · 全程本地渲染
+ACES 2.0 程序化视频工作台 · 桌面 App / MCP / CLI 共用本机服务 · 全程本地渲染
 
 ![平台](https://img.shields.io/badge/平台-macOS-000000?logo=apple&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
@@ -15,6 +15,7 @@ ACES 2.0 程序化视频工作台 · 网页 / MCP / CLI 三端同源 · 全程�
 [English](README.en.md) · **简体中文**
 
 [特性](#特性) ·
+[桌面 App](#桌面-app) ·
 [快速开始](#快速开始) ·
 [创作方式](#创作方式) ·
 [色彩管线](#色彩管线) ·
@@ -60,9 +61,32 @@ flowchart LR
 
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[DESIGN.md](DESIGN.md) 与 [UX-CONTRACT.md](UX-CONTRACT.md)。
 
+## 桌面 App
+
+在 Apple 芯片的 Mac 上打开 `ChromaScript.app` 即可使用工作台。App 内置 Python、Node、渲染用的 headless Chrome、FFmpeg 和 ffprobe。默认工作区是 `~/Library/Application Support/ChromaScript/workspace`。通过「文件 → 打开工作区」可以原地使用已有目录。
+
+App 会识别已有工作区，在普通文件夹内创建工作区前会请求确认。如果目录中已有其他应用的 `server.json` 或 `state.sqlite3` 等同名文件，请选择其他目录。缺少编辑器网页的服务仍可供 CLI 和 MCP 使用，也可在启动页选择切换到内置服务。
+
+在源码仓库根目录运行 `scripts/build-app.sh` 构建 macOS arm64 版本，产物位于 `build/ChromaScript.app` 和同目录的 DMG。将 App 放到预期的安装位置后，可在「帮助 → 安装命令行工具」创建 `~/.local/bin/chromascript`。将 `~/.local/bin` 加入 PATH 后，运行 `chromascript call check_environment` 可查看实际工具路径及其来源。
+
+「帮助 → 拷贝 MCP 配置」会复制适用于当前安装位置的配置。已安装 CLI 时，配置如下。将示例中的用户名换成本机用户名。
+
+```json
+{
+  "mcpServers": {
+    "chromascript": {
+      "command": "/Users/your-name/.local/bin/chromascript",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+CLI 和 MCP 会按工作区连接或启动后台服务，App 窗口可以关闭。界面会话由 App 的一次性启动链接建立，直接访问本地网址会显示打开 App 的提示。
+
 ## 快速开始
 
-### 环境要求
+### 从源码运行的环境要求
 
 | 依赖 | 要求 |
 | --- | --- |
@@ -79,12 +103,12 @@ flowchart LR
 cd /absolute/path/ChromaScript   # 替换为本机仓库路径
 
 ./install.sh   # 首次安装或更新后运行：创建 .venv、装依赖、构建网页
-./start.sh     # 日常启动
+./start.sh --dev-browser-access  # 显式允许开发浏览器打开本地界面
 ```
 
 打开 [http://127.0.0.1:8765](http://127.0.0.1:8765)，创建项目并新建空白场景。`Ctrl+C` 停止服务。
 
-`./start.sh` 可选参数：`--workspace <路径>`（数据目录，默认 `workspace/`）、`--port <端口>`（默认 `8765`）。
+`./start.sh` 接受 `--workspace <路径>` 和 `--port <端口>`（默认 8765）。省略工作区时，CLI 依次读取 `CHROMASCRIPT_WORKSPACE`、桌面配置中的工作区和源码仓库的 `workspace/`。安装版使用桌面默认工作区作为最后的回退。桌面配置位于 `~/Library/Application Support/ChromaScript/config.json`，可用 `CHROMASCRIPT_CONFIG` 指定其他绝对路径。
 
 ## 创作方式
 
@@ -264,7 +288,7 @@ codex mcp add chromascript -- "$PWD/.venv/bin/chromascript" --workspace "$PWD/wo
 }
 ```
 
-MCP 启动的网页固定使用 `http://127.0.0.1:8765`。原生 MCP 工具的参数包装为 `{"request": {...}}`，HTTP / CLI 参数保持扁平。升级代码后需重启服务并重新连接 MCP。
+MCP 自动启动的服务仅接受桌面会话和已认证的本地客户端。当前工作区与桌面配置匹配时使用已保存的端口，其余工作区默认使用 8765。原生 MCP 工具的参数包装为 `{"request": {...}}`，HTTP / CLI 参数保持扁平。升级代码后需重启服务并重新连接 MCP。
 
 服务运行时，可用 `get_documentation(topic=...)` 或 MCP 资源 `chromascript://docs/<主题>` 读取调用约定，主题有 `scene`、`workflow`、`motion`、`motion-color`、`subtitles`、`audio`、`auditions`。
 
@@ -303,7 +327,7 @@ MCP 启动的网页固定使用 `http://127.0.0.1:8765`。原生 MCP 工具的�
 
 ## 数据与存储
 
-数据默认保存在 `workspace/`（Git 忽略）。每个项目有独立文件夹，其中 `project.sqlite3` 是修订的数据来源，其余文件是便于查看的导出。`workspace/server.json` 含访问令牌，请勿分享。
+桌面默认数据目录见「桌面 App」一节。源码检出在没有工作区配置时使用 Git 忽略的 `workspace/`。每个项目有独立文件夹，其中 `project.sqlite3` 是修订的数据来源，其余文件是便于查看的导出。`workspace/server.json` 含访问令牌，请勿分享。
 
 备份用 `export_project_folder`，或先停止服务再复制整个项目文件夹，不要只复制运行中的 SQLite 文件。独立副本用 `clone_project`。
 
@@ -339,9 +363,10 @@ npm --prefix frontend run build
 网页端到端测试使用 Playwright WebKit（headless），先启动独立的测试工作区：
 
 ```sh
-.venv/bin/chromascript --workspace /tmp/chromascript-test serve --port 8875
+test_dir="$(mktemp -d)"
+CHROMASCRIPT_CONFIG="$test_dir/config.json" .venv/bin/chromascript --workspace "$test_dir/workspace" serve --port 8876 --dev-browser-access
 # 另一个终端：
-CHROMASCRIPT_URL=http://127.0.0.1:8875 npm --prefix frontend run test:e2e -- tests/live-preview.spec.ts
+CHROMASCRIPT_URL=http://127.0.0.1:8876 npm --prefix frontend run test:e2e -- tests/live-preview.spec.ts
 ```
 
 导出管线测试与基准：

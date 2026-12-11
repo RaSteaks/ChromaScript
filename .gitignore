@@ -58,4 +58,9 @@ npm-debug.log*
 Thumbs.db
 Desktop.ini
 /docs/*
+!/docs/ARCHITECTURE.md
+!/docs/RESOLVE_IMPORT.md
 !/docs/sequence-editor.md
+/src-tauri/target/
+/frontend/dist-shell/
+*.dmg

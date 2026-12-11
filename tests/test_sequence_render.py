@@ -290,11 +290,9 @@ fn shade(ctx: SceneContext) -> vec4<f32> {
     )
 
 
-def test_sequence_sdr_png_to_hdr_video(tmp_path, monkeypatch):
+def test_sequence_sdr_png_to_hdr_video(tmp_path, sdr_driver):
     """Exercise the production PNG/OCIO/compositor/encoder boundary without starting Chrome."""
     import subprocess
-
-    from chromascript import sequence_render
 
     for name, rgb in (("white", (255, 255, 255)), ("gray", (128, 128, 128))):
         Image.new("RGB", (64, 32), rgb).save(tmp_path / f"{name}.png")
@@ -313,8 +311,7 @@ for (const frame of request.frame_indices)
   fs.copyFileSync(new URL(frame === 7 ? "white.png" : "gray.png", import.meta.url),
                   request.frames + "/frame-" + frame + ".png");
 """)
-    monkeypatch.setattr(sequence_render, "SDR_RUNTIME", fixture)
-    monkeypatch.setattr(sequence_render, "motion_environment", lambda: {"render_available": True})
+    sdr_driver(fixture)
     service = Service(tmp_path / "workspace")
     pid = service.create_project("PQ sequence")["project"]["id"]
     saved = service.create_motion_scene(pid, engine="remotion-sdr-v1")

@@ -209,7 +209,7 @@ def test_paid_source_survives_import_failure(project, provider, monkeypatch):
 
 
 def test_http_mcp_cli_parity(tmp_path, provider, monkeypatch):
-    web = create_app(tmp_path / "workspace")
+    web = create_app(tmp_path / "workspace", browser_access=True)
     service = web.state.service
     pid = service.create_project("TTS transports")["project"]["id"]
     args = {
@@ -229,10 +229,6 @@ def test_http_mcp_cli_parity(tmp_path, provider, monkeypatch):
         )
         assert response.status_code == 200, response.text
         aid = response.json()["asset"]["id"]
-        monkeypatch.setattr(
-            "chromascript.mcp_server.endpoint",
-            lambda _: {"url": "http://127.0.0.1:8765", "token": token},
-        )
         client_type = httpx.AsyncClient
         monkeypatch.setattr(
             "chromascript.mcp_server.httpx.AsyncClient",

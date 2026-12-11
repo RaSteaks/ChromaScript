@@ -172,10 +172,10 @@ return <div style={{width:'100%',height:'100%',background:`rgb(${40+frame*60},12
     ("three-float-v1", "prores-hq-hlg", 16, "auto"),        # EXR master + CPU reference video
     ("remotion-sdr-v1", "prores-hq-srgb", None, "reference"),
 ])
-def test_real_hardware_prores_delivery(tmp_path, monkeypatch, engine, engine_name, video, depth, processing):
+def test_real_hardware_prores_delivery(tmp_path, monkeypatch, engine, engine_name, video, depth, processing, sdr_driver):
     # WebKit test transports replace only the browser screenshot/readback drivers.
     monkeypatch.setattr(motion_render, "RUNTIME", RUNNERS / "float-export-runner.mjs")
-    monkeypatch.setattr(motion_sdr_worker, "RUNTIME", RUNNERS / "sdr-export-runner.mjs")
+    sdr_driver(RUNNERS / "sdr-export-runner.mjs")
     service = Service(tmp_path / "workspace")
     project = service.create_project("hardware ProRes")["project"]["id"]
     floating = engine_name == "three-float-v1"

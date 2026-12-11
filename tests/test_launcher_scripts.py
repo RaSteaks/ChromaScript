@@ -2,6 +2,7 @@
 
 import json
 import os
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -131,7 +132,7 @@ def test_start_paths_and_exit_status_without_installing(checkout):
     Path(env["TOOL_LOG"]).write_text("")
     assert run_script(checkout, "start.sh").returncode == 0
     default = calls(checkout)[0][1]
-    assert default == ["-m", "chromascript.cli", "--workspace", str(root / "workspace"), "serve"]
+    assert default == ["-m", "chromascript.cli", "serve"]
     result = run_script(
         checkout, "start.sh", "--port", "8766", "--workspace", "data space",
         "--export-root", "exports space", SERVER_EXIT="23",
@@ -160,3 +161,39 @@ def test_start_requires_install_but_help_is_available(checkout):
     assert result.returncode == 1
     assert "安装不完整" in result.stderr
     assert not calls(checkout)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("cargo"), reason="macOS packaging tools required")
+@pytest.mark.parametrize("override", ["environment", "config"])
+def test_packaging_stages_the_app_from_cargos_target_directory(tmp_path, override):
+    project = tmp_path / "src-tauri"
+    (project / "packaging").mkdir(parents=True)
+    script = project / "packaging/bundle.sh"
+    shutil.copy2(ROOT / "src-tauri/packaging/bundle.sh", script)
+    (project / "src").mkdir()
+    (project / "src/main.rs").write_text("fn main() {}")
+    (project / "Cargo.toml").write_text('[package]\nname="fixture"\nversion="0.1.0"\nedition="2021"\n')
+    (tmp_path / "build").mkdir()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    (tmp_path / ".venv/bin/python").symlink_to(sys.executable)
+    target = tmp_path / "custom cargo target"
+    app = target / "aarch64-apple-darwin/release/bundle/macos/ChromaScript.app"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.1.0"}))
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    # Inspect the first staging call, before disk-image creation touches macOS services.
+    ditto = tools / "ditto"
+    ditto.write_text('#!/bin/sh\nprintf "%s" "$2" > "$BUNDLE_CAPTURE"\nexit 17\n')
+    ditto.chmod(0o700)
+    capture = tmp_path / "captured-path"
+    env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], BUNDLE_CAPTURE=str(capture))
+    env.pop("CARGO_TARGET_DIR", None)
+    if override == "environment":
+        env["CARGO_TARGET_DIR"] = str(target)
+    else:
+        (project / ".cargo").mkdir()
+        (project / ".cargo/config.toml").write_text("[build]\ntarget-dir=" + json.dumps(str(target)) + "\n")
+    result = subprocess.run([script], cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert result.returncode == 17, result.stderr
+    assert Path(capture.read_text()) == app

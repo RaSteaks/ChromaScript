@@ -169,7 +169,7 @@ def test_cli_and_mcp_import_use_the_same_revision_contract(tmp_path, monkeypatch
     expected_info = json.loads(inspection.output)
     assert "base64," not in inspection.output
     args["expected_revision_id"] = imported["revision_id"]
-    web = create_app(tmp_path)
+    web = create_app(tmp_path, browser_access=True)
     real_client = httpx.AsyncClient
     monkeypatch.setattr("chromascript.mcp_server.httpx.AsyncClient",
                         lambda **kw: real_client(transport=httpx.ASGITransport(app=web), **kw))
@@ -185,9 +185,7 @@ def test_cli_and_mcp_import_use_the_same_revision_contract(tmp_path, monkeypatch
             }})
             assert not inspected.is_error
             assert inspected.structured_content == expected_info
-    with TestClient(web) as client:
-        token = client.get("/api/session").json()["token"]
-        monkeypatch.setattr("chromascript.mcp_server.endpoint", lambda root: {"url": "http://testserver", "token": token})
+    with TestClient(web):
         asyncio.run(check())
 
 

@@ -177,13 +177,14 @@ def _produce(
     connection: Connection, stop: Event, slot_name: str, scene: dict[str, Any],
     recipe: dict[str, Any], indices: list[int], missing: list[int], directory: Path,
     masters: Path | None, config_hash: str, expected_gpu: dict[str, Any] | None,
-    bundle: RenderBundle | None, thumbnail: Path | None, runtime: Path,
+    bundle: RenderBundle | None, thumbnail: Path | None, driver_override: Path | None,
     video_input: VideoPixelFormat | None,
 ) -> None:
     try:
         spec, output = MotionSpec.model_validate(scene), MotionOutput.model_validate(recipe)
-        # Test drivers may supply WebKit; production inherits its frozen runtime path.
-        motion_render.RUNTIME = runtime
+        # Spawn inherits resource environment variables. Only an explicitly injected
+        # benchmark driver needs to cross the process boundary separately.
+        motion_render.RUNTIME = driver_override
         if video_input is not None:
             _produce_video(connection, stop, slot_name, spec, output, indices, directory,
                            bundle, thumbnail, video_input)
