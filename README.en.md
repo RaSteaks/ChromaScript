@@ -335,9 +335,11 @@ Use `.venv/bin/chromascript` from the repository root:
 
 ## Data and storage
 
-The desktop workspace is described above. Source checkouts with no workspace configuration use the Git-ignored `workspace/` directory. Each project has its own folder, where `project.sqlite3` is the source of truth for revisions and the other files are readable exports. `workspace/server.json` holds an access token; do not share it.
+Source checkouts with no workspace configuration use the Git-ignored `workspace/` directory. An empty workspace starts with the shared `state.sqlite3` database. Keep `server.json` private because it contains the service access token.
 
-To back up, use `export_project_folder`, or stop the service and copy the whole project folder. Never copy just the SQLite file of a running service. Use `clone_project` for an independent copy.
+Use `chromascript call get_project_storage` to check the layout. For `legacy`, stop editing and wait for active work to finish, then run `chromascript call migrate_workspace_storage` to enable project folders. Migration keeps a rollback backup and reports missing files. Review that report before relying on the new layout.
+
+With `project-folders-v1`, each project’s `project.sqlite3` holds its revisions. Back up a project with `export_project_folder` and check `missing_paths`. To back up an unmigrated workspace, stop the service and copy the entire workspace. Back up external deliveries separately. Use `clone_project` for an independent project identity.
 
 ### Independent output frame rate and temporal sampling
 

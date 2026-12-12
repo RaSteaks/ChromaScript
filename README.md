@@ -335,9 +335,11 @@ MCP 自动启动的服务仅接受桌面会话和已认证的本地客户端。�
 
 ## 数据与存储
 
-桌面默认数据目录见「桌面 App」一节。源码检出在没有工作区配置时使用 Git 忽略的 `workspace/`。每个项目有独立文件夹，其中 `project.sqlite3` 是修订的数据来源，其余文件是便于查看的导出。`workspace/server.json` 含访问令牌，请勿分享。
+桌面默认数据目录见「桌面 App」一节。源码检出在没有工作区配置时使用 Git 忽略的 `workspace/`。空工作区初始使用共享数据库 `state.sqlite3`。`server.json` 含访问令牌，请勿分享。
 
-备份用 `export_project_folder`，或先停止服务再复制整个项目文件夹，不要只复制运行中的 SQLite 文件。独立副本用 `clone_project`。
+运行 `chromascript call get_project_storage` 查看布局。如果返回 `legacy`，暂停编辑并等待任务结束后，可运行 `chromascript call migrate_workspace_storage` 启用独立项目目录。迁移会保留回滚备份，请查看迁移报告中列出的缺失文件。
+
+使用 `project-folders-v1` 时，每个项目的修订保存在独立目录的 `project.sqlite3` 中。备份项目用 `export_project_folder` 并检查返回的 `missing_paths`。尚未迁移时，请先停止服务再复制整个工作区。外部交付文件须另行备份。创建独立项目副本用 `clone_project`。
 
 ### 独立输出帧率与运动采样
 

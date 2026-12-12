@@ -320,7 +320,8 @@ DOCUMENTS["color"] += (
 # Export intent is frozen with the same revision/format recipe across every transport.
 DOCUMENTS["delivery"] += (
     " New deliveries automatically publish a folder beneath export_directory (an optional "
-    "absolute parent path, default workspace/exports). get_delivery_export_options returns "
+    "absolute parent path, default project/交付 or workspace/exports for legacy storage). "
+    "get_delivery_export_options returns "
     "the default, unrestricted=true and directory_picker capability; it validates a supplied "
     "writable absolute directory without creating it. No startup directory allowlist is required. "
     "submit_configured_delivery and submit_delivery both accept export_directory; CLI render "
@@ -781,6 +782,7 @@ DOCUMENTS["audio"] += " For candidate comparisons and user direction approval, r
 # Project SQLite is authoritative; folder exports must not masquerade as imported edits.
 DOCUMENTS["project-storage"] = (
     "Use get_project_storage to discover workspace/project database paths. "
+    "An empty workspace starts in the legacy layout. "
     "migrate_workspace_storage converts idle legacy workspaces to project-folders-v1 with "
     "verified copies and rollback backups. Stop ordinary editing before migration. "
     "workspace/state.sqlite3 contains project location/routing and request indexes, global settings "
@@ -791,7 +793,9 @@ DOCUMENTS["project-storage"] = (
     "refreshes readable current source/config/timeline/round exports, preserving manual edits as "
     "conflicts. These exports do not automatically write back to revisioned source; use existing "
     "update_scene/update_motion_scene with expected_revision_id. export_project_folder creates "
-    "a consistent independent backup at a new absolute destination and reports missing paths. "
+    "a consistent independent backup at a new absolute destination. Check missing_paths for "
+    "absent files, including subtitle revisions and internal delivery members. Check conflicts "
+    "for manual edits to the readable delivery index. "
     "External deliveries and credentials are not included; preserve external deliveries separately. "
     "Restore a whole folder under workspace/项目; project.json and project.sqlite3 identify it. "
     "Duplicate project IDs are rejected, not silently cloned. Use clone_project for a new identity. "

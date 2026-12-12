@@ -2,16 +2,20 @@
 import json
 import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 
+from chromascript import project_storage
 from chromascript.audio import AudioClip, AudioSynthesis, AudioTimeline
 from chromascript.errors import ChromaError
+from chromascript.exports import publish_bundle
 from chromascript.images import file_hash
 from chromascript.operations import execute
 from chromascript.project_storage import migrate
 from chromascript.service import Service
 from chromascript.store import Store
+from chromascript.subtitles import ProjectSubtitles
 
 
 def fixture(root):
@@ -84,6 +88,64 @@ def test_folder_move_offline_and_portable_restore(tmp_path):
     assert not renamed.exists()
 
 
+@pytest.mark.parametrize('name', ['Sequence #1', 'Take %20'])
+def test_sqlite_uri_preserves_names_across_migration_and_finder_move(tmp_path, name):
+    service = Service(tmp_path)
+    pid = service.create_project(name)['project']['id']
+    service.create_project('Other')
+    asset = service.create_audio(pid, 'Voice', AudioSynthesis(duration_seconds=0.5))['asset']
+    migrate(service.store)
+    assert Service(tmp_path).list_projects()['total'] == 2
+    folder = service.store.project_directory(pid)
+    folder.rename(folder.with_name(name + ' ? #2'))
+    reopened = Service(tmp_path)
+    assert file_hash(reopened.store.file(asset['relative_path'])) == asset['sha256']
+    reopened.update_project(pid, description='edited')
+    assert reopened.get_project(pid)['project']['description'] == 'edited'
+
+
+def test_workspace_scans_discover_each_folder_once_and_observe_moves(tmp_path, monkeypatch):
+    service = Service(tmp_path)
+    projects = [service.create_project(str(n))['project']['id'] for n in range(6)]
+    migrate(service.store)
+    for pid in projects:
+        service.store.put('job', pid, {'id': pid, 'project_id': pid, 'status': 'completed'})
+    original = project_storage._project_folder_id
+    visits = []
+
+    def count(folder):
+        visits.append(folder)
+        return original(folder)
+
+    monkeypatch.setattr(project_storage, '_project_folder_id', count)
+    assert service.list_projects(limit=1)['total'] == len(projects)
+    assert len(visits) == len(projects)
+    moved = visits[0].with_name('moved')
+    visits[0].rename(moved)
+    visits.clear()
+    notified = []
+    service.store.on_job_change = lambda job: notified.append(job['id'])
+    service.store.flush_job_notifications()
+    assert sorted(notified) == sorted(projects)
+    assert len(visits) == len(projects) and moved in visits
+    service.store.flush_job_notifications()
+    assert len(notified) == len(projects)
+
+
+def test_scan_never_recreates_a_database_that_went_offline_after_discovery(tmp_path):
+    service = Service(tmp_path)
+    pid = service.create_project('Offline')['project']['id']
+    migrate(service.store)
+    database = service.store.project_directory(pid) / 'project.sqlite3'
+    scan = service.store.scan_databases()
+    assert next(scan)[0] is None  # Directory discovery runs before the workspace read.
+    database.rename(tmp_path / 'offline.sqlite3')
+    with pytest.raises(ChromaError) as unavailable:
+        next(scan)
+    assert unavailable.value.code == 'project_offline'
+    assert not database.exists()
+
+
 @pytest.mark.parametrize("partitioned", [False, True])
 def test_active_job_cursor_survives_a_disappearing_first_page_row(tmp_path, partitioned):
     service = Service(tmp_path)
@@ -130,6 +192,89 @@ def test_partitioned_pages_preserve_order_across_databases_and_cursors(tmp_path)
     tail = service.list_job_summaries(cursor=head["next_cursor"])
     assert [job["id"] for job in head["items"] + tail["items"]] == ["b", "c", "e", "a", "d"]
     assert tail["next_cursor"] is None
+
+
+def test_backup_verifies_selected_and_historical_subtitle_files(tmp_path):
+    service = Service(tmp_path / 'workspace')
+    migrate(service.store)
+    pid = service.create_project('Subtitles')['project']['id']
+    tracks = ProjectSubtitles.model_validate({'tracks': [{
+        'language': 'en', 'fps': {'numerator': 30}, 'frames': 30,
+        'cues': [{'start_frame': 0, 'end_frame': 30, 'en': 'Title'}],
+    }]})
+    saved = service.set_project_subtitles(pid, '0', tracks)
+    newer = service.set_project_subtitles(pid, saved['revision_id'], tracks)
+    files = [record['files'][0] for record in (saved, newer)]
+    old = Path(files[0]['local_path'])
+    old.write_text('edited')
+    with pytest.raises(ChromaError) as changed:
+        service.export_project_folder(pid, str(tmp_path / 'changed'))
+    assert changed.value.code == 'subtitle_changed'
+    assert not (tmp_path / 'changed').exists()
+    for entry in files:
+        Path(entry['local_path']).unlink()
+    result = service.export_project_folder(pid, str(tmp_path / 'backup'))
+    assert result['missing_paths'] == sorted(entry['relative_path'] for entry in files)
+
+
+def test_backup_checks_actual_delivery_manifest_including_unlisted_frames(tmp_path):
+    service = Service(tmp_path / 'workspace')
+    migrate(service.store)
+    pid = service.create_project('Bundle')['project']['id']
+    project = service.store.project_directory(pid)
+    target = project / '交付' / 'bundle'
+    original = tmp_path / 'frame'
+    original.write_bytes(b'frame')
+    # Only representative frames become artifact rows. Every published frame is
+    # still part of the backup contract, even after a project folder move.
+    name = 'masters/00000001.exr'
+    publish_bundle({name: original}, target, target.parent,
+                   {'job_id': 'movie', 'snapshot_sha256': 'hash'}, lambda: None)
+    service.store.put('job', 'movie', {
+        'id': 'movie', 'project_id': pid, 'status': 'completed',
+        'export_path': str(target), 'export_completed': True, 'snapshot_hash': 'hash',
+    })
+    service.archive_project(pid)
+    folder = service.store.project_directory(pid)
+    frame = folder / target.relative_to(project) / name
+    assert service.export_project_folder(pid, str(tmp_path / 'complete'))['missing_paths'] == []
+    frame.write_bytes(b'other')
+    with pytest.raises(ChromaError) as changed:
+        service.export_project_folder(pid, str(tmp_path / 'changed'))
+    assert changed.value.code == 'archive_changed'
+    frame.unlink()
+    result = service.export_project_folder(pid, str(tmp_path / 'incomplete'))
+    assert str(frame.relative_to(folder)) in result['missing_paths']
+    manifest = frame.parent.parent / 'delivery.json'
+    manifest.unlink()
+    result = service.export_project_folder(pid, str(tmp_path / 'unverified'))
+    assert str(manifest.relative_to(folder)) in result['missing_paths']
+
+
+def test_job_updates_refresh_external_deliveries_and_preserve_manual_edits(tmp_path):
+    service = Service(tmp_path / 'workspace')
+    migrate(service.store)
+    pid = service.create_project('External')['project']['id']
+    location = Path('交付/外部交付位置.json')
+    index = service.store.project_directory(pid) / location
+    target = str(tmp_path / 'external')
+    service.store.put('job', 'movie', {
+        'id': 'movie', 'project_id': pid, 'status': 'queued', 'export_path': target,
+    })
+    assert not json.loads(index.read_text())[0]['completed']
+    service.store.update('job', 'movie', lambda j: {**j, 'status': 'completed', 'export_completed': True})
+    expected = [{'job_id': 'movie', 'path': target, 'completed': True}]
+    assert json.loads(index.read_text()) == expected
+    index.unlink()
+    backup = tmp_path / 'backup'
+    assert service.export_project_folder(pid, str(backup))['missing_paths'] == []
+    assert json.loads((backup / location).read_text()) == expected
+    index.write_text('manual edit')
+    service.store.update('job', 'movie', lambda j: {**j, 'export_path': str(tmp_path / 'renamed')})
+    preserved = tmp_path / 'preserved'
+    result = service.export_project_folder(pid, str(preserved))
+    assert result['conflicts'] == [str(location)]
+    assert index.read_text() == (preserved / location).read_text() == 'manual edit'
 
 
 def test_projection_conflicts_and_missing_files(tmp_path):

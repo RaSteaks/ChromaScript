@@ -193,14 +193,12 @@ class Store:
             cached = db.execute('SELECT project_id FROM record_index WHERE kind=? AND id=?', (kind, identity)).fetchone()
         if cached:
             # An offline project is an explicit error, never a fallback write to workspace.
-            self.project_directory(cached[0])
             with self.connect(cached[0]) as db:
                 if db.execute('SELECT 1 FROM records WHERE kind=? AND id=?', (kind, identity)).fetchone():
                     return str(cached[0])
-        for owner in self.database_owners():
-            with self.connect(owner) as db:
-                if db.execute('SELECT 1 FROM records WHERE kind=? AND id=?', (kind, identity)).fetchone():
-                    return owner
+        for owner, db in self.scan_databases():
+            if db.execute('SELECT 1 FROM records WHERE kind=? AND id=?', (kind, identity)).fetchone():
+                return owner
         return None
 
     def owner(self, kind: str, identity: str, value: dict[str, Any]) -> str | None:
@@ -283,16 +281,23 @@ class Store:
     def flush_job_notifications(self) -> None:
         # Only the owning daemon drains the outbox. Its existing dispatcher tick
         # retries durable signals without polling browser job lists or workers.
-        if self.on_job_change is None:
+        publish = self.on_job_change
+        if publish is None:
             return
-        for owner in self.database_owners():
-            with self.connect(owner) as connection:
-                pending = connection.execute(
-                    "SELECT r.data, n.token FROM job_notifications n "
-                    "CROSS JOIN records r ON r.kind='job' AND r.id=n.job_id LIMIT 128"
-                ).fetchall()
-            for data, token in pending:
-                self.notify_job(json.loads(data), token)
+        for _, connection in self.scan_databases():
+            pending = connection.execute(
+                "SELECT r.data, n.job_id, n.token FROM job_notifications n "
+                "CROSS JOIN records r ON r.kind='job' AND r.id=n.job_id LIMIT 128"
+            ).fetchall()
+            for data, _, _ in pending:
+                publish(json.loads(data))
+            # Publish outside the write transaction. Acknowledge only the tokens
+            # observed in this database so concurrent worker updates survive.
+            if pending:
+                connection.executemany(
+                    "DELETE FROM job_notifications WHERE job_id=? AND token=?",
+                    [(job_id, token) for _, job_id, token in pending],
+                )
 
     def notify_job(self, job: dict[str, Any], notification: str) -> None:
         # Notify only after COMMIT: a browser responding to the signal must see
@@ -503,9 +508,8 @@ class Store:
 
     def list(self, kind: str) -> list[dict[str, Any]]:
         values: list[dict[str, Any]] = []
-        for owner in self.database_owners():
-            with self.connect(owner) as connection:
-                rows = connection.execute('SELECT data FROM records WHERE kind=? ORDER BY rowid DESC', (kind,)).fetchall()
+        for _, connection in self.scan_databases():
+            rows = connection.execute('SELECT data FROM records WHERE kind=? ORDER BY rowid DESC', (kind,)).fetchall()
             values.extend(json.loads(row[0]) for row in rows)
         if self.partitioned:
             values.sort(key=record_time, reverse=True)
@@ -521,11 +525,10 @@ class Store:
     def request_snapshot(self, key: str) -> dict[str, Any] | None:
         # Reuse frozen execution evidence after daemon restarts, including when
         # only a portable project's authoritative request index is available.
-        for owner in self.database_owners():
-            with self.connect(owner) as connection:
-                previous = connection.execute(
-                    "SELECT job_id FROM requests WHERE key=?", (key,)
-                ).fetchone()
+        for _, connection in self.scan_databases():
+            previous = connection.execute(
+                "SELECT job_id FROM requests WHERE key=?", (key,)
+            ).fetchone()
             if previous:
                 return self.get("snapshot", previous[0])
         return None
@@ -537,9 +540,8 @@ class Store:
         # are authoritative and scanned if the derived global index was interrupted.
         with (self.root / 'requests.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            for owner in self.database_owners():
-                with self.connect(owner) as db:
-                    previous = db.execute('SELECT hash,job_id FROM requests WHERE key=?', (key,)).fetchone()
+            for _, db in self.scan_databases():
+                previous = db.execute('SELECT hash,job_id FROM requests WHERE key=?', (key,)).fetchone()
                 if previous:
                     if previous[0] != snapshot_hash:
                         raise ChromaError('idempotency_conflict', 'This key already names different render settings')

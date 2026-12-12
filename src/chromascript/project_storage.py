@@ -153,7 +153,7 @@ def project_dirs(store: Store) -> dict[str, Path]:
     for pid, directory in found.items():
         relative = str(directory.relative_to(store.root))
         if catalog.get(pid) != relative:
-            with sqlite3.connect(f'file:{directory / DATABASE}?mode=ro', uri=True) as db:
+            with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
                 row = db.execute("SELECT data FROM records WHERE kind='project' AND id=?", (pid,)).fetchone()
                 feedback_seq = db.execute(
                     "SELECT max(json_extract(data,'$.seq')) FROM records WHERE kind='clip_feedback'"
@@ -197,7 +197,7 @@ def prepare_project(store: Store, project: dict[str, Any]) -> Path:
 def update_project_record(store: Store, project_id: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Move first, then commit metadata; a rejected update restores the original folder."""
     directory = store.project_directory(project_id)
-    with sqlite3.connect(directory / DATABASE) as db:
+    with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
         # Pending feedback is portable authoring data and owns no running process.
         rows = [json.loads(row[0]) for row in db.execute("SELECT data FROM records WHERE kind!='clip_feedback'")]
     if any(v.get('status') in ('queued', 'running', 'pending') for v in rows):
@@ -230,7 +230,7 @@ def remove_empty_project(store: Store, project_id: str) -> None:
     if not store.partitioned:
         return
     directory = store.project_directory(project_id)
-    with sqlite3.connect(directory / DATABASE) as db:
+    with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
         if db.execute("SELECT 1 FROM records WHERE kind='project' AND id=?", (project_id,)).fetchone():
             return
     # Only a task-created, never-committed container is disposable on failure.
@@ -266,7 +266,7 @@ def project_file(store: Store, pid: str, logical: str, name: str | None = None) 
         return store.file(logical)
     directory = store.project_directory(pid)
     prefix, target = route_target(logical, name)
-    with sqlite3.connect(directory / DATABASE) as db:
+    with sqlite3.connect(_project_uri(directory), uri=True) as db:
         row = db.execute('SELECT target FROM file_routes WHERE logical=?', (prefix,)).fetchone()
         if row:
             target = row[0]
@@ -278,7 +278,7 @@ def project_file(store: Store, pid: str, logical: str, name: str | None = None) 
 
 def resolve_file(store: Store, logical: str) -> Path | None:
     for directory in project_dirs(store).values():
-        with sqlite3.connect(f'file:{directory / DATABASE}?mode=ro', uri=True) as db:
+        with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
             routes = db.execute('SELECT logical,target FROM file_routes ORDER BY length(logical) DESC').fetchall()
         for prefix, target in routes:
             if logical == prefix or logical.startswith(prefix + '/'):
@@ -298,7 +298,7 @@ def logical_path(store: Store, physical: Path) -> str:
             if not physical.is_relative_to(directory):
                 continue
             relative = str(physical.relative_to(directory))
-            with sqlite3.connect(directory / DATABASE) as db:
+            with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
                 routes = db.execute('SELECT logical,target FROM file_routes ORDER BY length(target) DESC').fetchall()
             for logical, target in routes:
                 if relative == target or relative.startswith(target + '/'):
@@ -306,15 +306,10 @@ def logical_path(store: Store, physical: Path) -> str:
     return str(physical.relative_to(store.root))
 
 
-def write_views(directory: Path) -> dict[str, Any]:
+def write_views(directory: Path, *, deliveries_only: bool = False) -> dict[str, Any]:
     """Human-readable projections are not a second database; preserve manual edits."""
-    conflicts = []
-    with sqlite3.connect(directory / DATABASE) as db:
-        rows = {(k, i): json.loads(d) for k, i, d in db.execute('SELECT kind,id,data FROM records')}
-        projects = [v for (k, i), v in rows.items() if k == 'project']
-        if len(projects) != 1:
-            return {'conflicts': []}
-        project = projects[0]
+    conflicts: list[str] = []
+    with sqlite3.connect(_project_uri(directory), uri=True) as db:
         def view(relative: str, content: str) -> None:
             path = safe_path(directory, relative)
             previous = db.execute('SELECT sha256 FROM view_hashes WHERE path=?', (relative,)).fetchone()
@@ -327,6 +322,21 @@ def write_views(directory: Path) -> dict[str, Any]:
                 return
             atomic_text(path, content)
             db.execute('INSERT INTO view_hashes VALUES (?,?) ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256', (relative, desired))
+
+        # Publication only changes the delivery index. Avoid loading the full
+        # source/revision history when a render changes its completion flag.
+        query = "SELECT kind,id,data FROM records"
+        if deliveries_only:
+            query += " WHERE kind IN ('project','job')"
+        rows = {(k, i): json.loads(d) for k, i, d in db.execute(query)}
+        projects = [v for (k, i), v in rows.items() if k == 'project']
+        if len(projects) != 1:
+            return {'conflicts': conflicts}
+        outputs = [{'job_id': i, 'path': d['export_path'], 'completed': d.get('export_completed', False)} for (k, i), d in rows.items() if k == 'job' and d.get('export_path')]
+        view('交付/外部交付位置.json', encode(outputs))
+        if deliveries_only:
+            return {'conflicts': conflicts}
+        project = projects[0]
         # This identity file is service-owned; sources and notes use the conflict-preserving view writer.
         atomic_text(directory / 'project.json', encode({'format': LAYOUT, 'project_id': project['id'], 'name': project['name'], 'description': project.get('description', ''), 'archived': project['archived'], 'database': DATABASE, 'updated_at': project['updated_at']}))
         works = []
@@ -358,8 +368,6 @@ def write_views(directory: Path) -> dict[str, Any]:
         for (kind, identity), record in rows.items():
             if kind == 'audition_round':
                 view('试听/' + label(record['title'], identity) + '/轮次.json', encode(record))
-        outputs = [{'job_id': i, 'path': d['export_path'], 'completed': d.get('export_completed', False)} for (k, i), d in rows.items() if k == 'job' and d.get('export_path')]
-        view('交付/外部交付位置.json', encode(outputs))
         view('项目说明.md', f"# {project['name']}\n\n{project.get('description', '')}\n\n项目 ID：`{project['id']}`\n\n状态：{'已归档' if project['archived'] else '使用中'}\n\n## 作品\n\n" + ('\n'.join(works) or '尚无作品。') + '\n\n## 文件管理\n\nproject.sqlite3 是本项目的数据源，保存全部修订、音频、试听和任务记录。project.json 用于识别项目；目录名可以更改，项目 ID 不变。\n\n作品源码、配置、时间线和轮次 JSON 是便于阅读的当前版本导出；直接修改这些文件不会自动覆盖数据库，刷新时会保留手动编辑并报告冲突。保存作品请使用现有 HTTP/MCP/CLI 修订接口。\n\n整体备份或搬移前请停止服务或使用 export_project_folder 生成一致性副本；运行中复制 SQLite 主文件可能漏掉 WAL 内容。外部交付文件须按“交付/外部交付位置.json”另外备份，缺失文件见迁移清单。凭据和全局模型配置不包含在项目文件夹内。\n')
         for relative in ('素材/图片', '素材/参考资料', '音频/原始素材', '音频/项目音频', '试听', '交付', '.chromascript'):
             safe_path(directory, relative).mkdir(parents=True, exist_ok=True)
@@ -370,9 +378,10 @@ def after_commit(store: Store, pid: str, changes: list[tuple[str, str]]) -> None
     try:
         with sqlite3.connect(store.path) as db:
             db.executemany('INSERT INTO record_index VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET project_id=excluded.project_id', [(k, i, pid) for k, i in changes])
+        refresh_deliveries = False
         if any(k == 'job' for k, i in changes):
             directory = store.project_directory(pid)
-            with sqlite3.connect(directory / DATABASE) as db:
+            with sqlite3.connect(_project_uri(directory), uri=True) as db:
                 for kind, identity in changes:
                     if kind != 'job':
                         continue
@@ -381,10 +390,14 @@ def after_commit(store: Store, pid: str, changes: list[tuple[str, str]]) -> None
                         continue
                     job = json.loads(row[0])
                     output = Path(job.get('export_path') or '/')
+                    if job.get('export_path') and job.get('status') != 'running':
+                        refresh_deliveries = True
                     if output.is_relative_to(directory):
                         db.execute('INSERT INTO delivery_routes VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET target=excluded.target', (identity, str(output.relative_to(directory))))
         if any(k in ('project', 'scene', 'motion_scene', 'audio_timeline', 'sequence', 'subtitle_timeline', 'audition_round', 'audio_asset') for k, i in changes):
             write_views(store.project_directory(pid))
+        elif refresh_deliveries:
+            write_views(directory, deliveries_only=True)
     except Exception:
         # The project transaction already committed. A stale derived index/view
         # must never make callers roll back/delete newly committed source media.
@@ -429,7 +442,7 @@ def delivery_root(store: Store, job_id: str) -> Path | None:
     if owner is None:
         return None
     directory = store.project_directory(owner)
-    with sqlite3.connect(directory / DATABASE) as db:
+    with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
         row = db.execute('SELECT target FROM delivery_routes WHERE job_id=?', (job_id,)).fetchone()
     return safe_path(directory, row[0]) if row else None
 
@@ -482,6 +495,22 @@ def copy_verified(source: Path, target: Path) -> tuple[int, str]:
     if original != copied_hash:
         raise ChromaError('migration_file_changed', '文件复制前后校验不一致，未切换存储布局。', path=str(source))
     return target.stat().st_size, original
+
+
+def _workspace_files(kind: str, value: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    # SRTs are registered on each revision (including old selections), not as
+    # individual artifacts. The routed parent can survive a missing child.
+    if kind in ('subtitle_revision', 'subtitle_timeline'):
+        yield from value['files']
+    elif value.get('relative_path') and value.get('storage', 'workspace') == 'workspace':
+        yield value
+
+
+def _verify_source_hash(kind: str, entry: dict[str, Any], actual: str) -> None:
+    if kind == 'audio_asset' and actual != entry['sha256']:
+        raise ChromaError('audio_asset_changed', '音频与项目记录校验不一致。', asset_id=entry['id'])
+    if kind in ('subtitle_revision', 'subtitle_timeline') and actual != entry['sha256']:
+        raise ChromaError('subtitle_changed', '字幕与项目记录校验不一致。', path=entry['relative_path'])
 
 
 @contextmanager
@@ -541,7 +570,7 @@ def _migrate(store: Store) -> dict[str, Any]:
                     routes[logical] = target
                 if k == 'job':
                     routes.update([route_target('jobs/' + i)])
-                if k == 'subtitle_revision':
+                if k in ('subtitle_revision', 'subtitle_timeline'):
                     routes.update([route_target('subtitles/' + pid)])
                 if k in ('music_request', 'speech_request', 'analysis_request'):
                     routes.update([route_target(k.removesuffix('_request') + '-sources/' + i)])
@@ -568,16 +597,14 @@ def _migrate(store: Store) -> dict[str, Any]:
             # output still exists. Record missing artifact members individually.
             reported = {f['logical_path'] for f in files}
             verified_hashes = {f['logical_path']: f['sha256'] for f in files if f['status'] == 'verified'}
-            for kind, identity, raw in own:
-                value = json.loads(raw)
-                if kind == 'audio_asset' and value.get('relative_path') in verified_hashes and verified_hashes[value['relative_path']] != value['sha256']:
-                    raise ChromaError('audio_asset_changed', '音频内容与已登记校验值不一致，未激活迁移。', asset_id=identity)
-            for _kind, _identity, raw in own:
-                value = json.loads(raw)
-                relative = value.get('relative_path')
-                if relative and value.get('storage', 'workspace') == 'workspace' and relative not in reported and not safe_path(store.root, relative).exists():
-                    files.append({'logical_path': relative, 'status': 'missing'})
-                    reported.add(relative)
+            for kind, _, raw in own:
+                for entry in _workspace_files(kind, json.loads(raw)):
+                    relative = entry['relative_path']
+                    if relative not in reported and not safe_path(store.root, relative).exists():
+                        files.append({'logical_path': relative, 'status': 'missing'})
+                        reported.add(relative)
+                    if relative in verified_hashes:
+                        _verify_source_hash(kind, entry, verified_hashes[relative])
             with sqlite3.connect(stage / DATABASE) as db:
                 db.executescript(SCHEMA)
                 db.executemany('INSERT INTO records VALUES (?,?,?)', own)
@@ -636,6 +663,33 @@ def _migrate(store: Store) -> dict[str, Any]:
     return report
 
 
+def _check_delivery_backup(
+    stage: Path, target: str, job: dict[str, Any], copied: dict[Path, tuple[int, str]]
+) -> list[str]:
+    """Verify all published members, including frames without a representative artifact."""
+    from .exports import MANIFEST, contained_path
+
+    bundle = safe_path(stage, target)
+    manifest = bundle / MANIFEST
+    if manifest not in copied:
+        return [str(manifest.relative_to(stage))]
+    missing = []
+    try:
+        delivery = json.loads(manifest.read_bytes())
+        if (delivery['job_id'] != job['id'] or delivery['snapshot_sha256'] != job['snapshot_hash']
+                or not isinstance(delivery['files'], dict) or not delivery['files']):
+            raise ValueError('Invalid delivery manifest')
+        for name, entry in delivery['files'].items():
+            path = contained_path(bundle, name)
+            if path not in copied:
+                missing.append(str(path.relative_to(stage)))
+            elif copied[path] != (entry['bytes'], entry['sha256']):
+                raise ChromaError('archive_changed', '备份文件与交付清单校验不一致。', path=str(path.relative_to(stage)))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ChromaError('archive_changed', '项目交付清单无效或与任务不符。', path=str(manifest.relative_to(stage))) from exc
+    return missing
+
+
 class ProjectStorageOperations:
     store: Store
 
@@ -648,7 +702,7 @@ class ProjectStorageOperations:
             result['projects'] = [{'project_id': pid, 'directory': str(d), 'database': str(d / DATABASE)} for pid, d in dirs.items() if project_id is None or pid == project_id]
             if project_id:
                 directory = store.project_directory(project_id)
-                with sqlite3.connect(directory / DATABASE) as db:
+                with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
                     result['routes'] = [{'logical_path': logical, 'project_path': target, 'exists': safe_path(directory, target).exists()} for logical, target in db.execute('SELECT logical,target FROM file_routes')]
         return result
 
@@ -668,7 +722,7 @@ class ProjectStorageOperations:
         open_directory(str(directory))
         return {'directory': str(directory)}
 
-    @operation('Create an independent consistent project backup folder, including project SQLite and mapped local files. External deliveries remain explicit references. Rejects active jobs or changed data; never overwrites destinations.')
+    @operation('Back up project SQLite and mapped local files to a new folder. Reports missing_paths for registered sources and in-project delivery members, plus conflicts for manually edited delivery indexes. External deliveries remain references. Rejects active jobs and changed checksums.')
     def export_project_folder(self, project_id: str, destination: str) -> dict[str, Any]:
         store = self.store
         directory = store.project_directory(project_id)
@@ -683,41 +737,48 @@ class ProjectStorageOperations:
         stage = target.with_name('.' + target.name + '-' + uuid4().hex)
         stage.mkdir(parents=True)
         try:
-            with sqlite3.connect(directory / DATABASE) as source, sqlite3.connect(stage / DATABASE) as dest:
+            with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as source, sqlite3.connect(stage / DATABASE) as dest:
                 source.backup(dest)
+            copied = {}
             for path in directory.rglob('*'):
                 if path.is_symlink():
                     raise ChromaError('project_export', '项目中存在符号链接，请先确认其备份范围。')
                 if path.is_file() and path.name not in (DATABASE, DATABASE + '-wal', DATABASE + '-shm', DATABASE + '-journal'):
-                    copy_verified(path, stage / path.relative_to(directory))
+                    backup_path = stage / path.relative_to(directory)
+                    copied[backup_path] = copy_verified(path, backup_path)
             if set(store.project_records(project_id)) != set(records):
                 raise ChromaError('project_changed', '备份过程中项目发生变化，请重试。')
-            # Reverify source checksums after the consistent database copy.
+            # Reuse the hashes of the staged files. External destinations have no
+            # delivery route and must never be traversed during a project backup.
             missing = []
-            with sqlite3.connect(stage / DATABASE) as db:
-                for logical, relative in db.execute('SELECT logical,target FROM file_routes'):
+            with sqlite3.connect(_project_uri(stage, 'ro'), uri=True) as db:
+                routes = dict(db.execute('SELECT logical,target FROM file_routes ORDER BY length(logical) DESC'))
+                deliveries = dict(db.execute('SELECT job_id,target FROM delivery_routes'))
+                for logical, relative in routes.items():
                     if not safe_path(stage, relative).exists():
                         missing.append(logical)
-                routes = dict(db.execute('SELECT logical,target FROM file_routes'))
-                for _raw_kind, _raw_identity, raw_record in records:
-                    value = json.loads(raw_record)
-                    logical = value.get('relative_path')
-                    if not logical or value.get('storage', 'workspace') != 'workspace':
-                        continue
-                    prefix = next((p for p in sorted(routes, key=len, reverse=True) if logical == p or logical.startswith(p + '/')), None)
-                    if prefix is None or not safe_path(stage, routes[prefix] + logical[len(prefix):]).exists():
+            for kind, identity, raw in records:
+                value = json.loads(raw)
+                if kind == 'job' and value.get('export_completed') and identity in deliveries:
+                    missing.extend(_check_delivery_backup(stage, deliveries[identity], value, copied))
+                for entry in _workspace_files(kind, value):
+                    logical = entry['relative_path']
+                    prefix = next((p for p in routes if logical == p or logical.startswith(p + '/')), None)
+                    if prefix is None:
                         missing.append(logical)
-                missing = sorted(set(missing))
-                for (raw,) in db.execute("SELECT data FROM records WHERE kind='audio_asset'"):
-                    asset = json.loads(raw)
-                    logical = asset['relative_path']
-                    relative = routes.get(logical)
-                    if relative and safe_path(stage, relative).is_file() and digest_file(safe_path(stage, relative)) != asset['sha256']:
-                        raise ChromaError('audio_asset_changed', '备份音频与项目记录校验不一致。')
+                        continue
+                    path = safe_path(stage, routes[prefix] + logical[len(prefix):])
+                    if path in copied:
+                        _verify_source_hash(kind, entry, copied[path][1])
+                    elif kind in ('subtitle_revision', 'subtitle_timeline', 'audio_asset') or not path.exists():
+                        missing.append(logical)
+            # Rebuild older stale projections on the copy, preserving manual edits.
+            views = write_views(stage, deliveries_only=True)
+            report = {'missing_paths': sorted(set(missing)), 'external_deliveries_included': False, **views}
             os.chmod(stage / DATABASE, 0o600)
-            atomic_text(stage / '.chromascript' / '备份说明.json', encode({'missing_paths': missing, 'external_deliveries_included': False}))
+            atomic_text(stage / '.chromascript' / '备份说明.json', encode(report))
             stage.rename(target)
-            return {'directory': str(target), 'missing_paths': missing, 'external_deliveries_included': False}
+            return {'directory': str(target), **report}
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise

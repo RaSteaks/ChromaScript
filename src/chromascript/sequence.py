@@ -386,10 +386,10 @@ class SequenceOperations:
         with self.store.connect() as db:
             row = db.execute("SELECT seq FROM clip_feedback_clock WHERE id=1").fetchone()
         high = row[0] if row else 0
-        # Enumerate projects AFTER sampling the workspace clock. Commits after that
-        # boundary belong to the next poll, even when they create a whole new project.
-        owners = [project_id] if project_id is not None else self.store.database_owners()
         if high <= after:
+            if not bootstrap and project_id is None:
+                # An idle channel may be the first reader of a restored folder.
+                self.store.database_owners()
             return {"items": [], "cursor": after}
         where = "kind='clip_feedback' AND json_extract(data,'$.seq') BETWEEN ? AND ?"
         params: list[Any] = [after + 1, high]
@@ -399,12 +399,13 @@ class SequenceOperations:
         if bootstrap:
             where += " AND json_extract(data,'$.status')='pending' AND json_extract(data,'$.delivered_at') IS NULL"
         items: list[dict[str, Any]] = []
-        for owner in owners:
-            with self.store.connect(owner) as db:
-                items.extend(
-                    json.loads(row[0])
-                    for row in db.execute(f"SELECT data FROM records WHERE {where}", params)
-                )
+        # Enumerate projects AFTER sampling the workspace clock. Commits after that
+        # boundary belong to the next poll, even when they create a whole new project.
+        for _, db in self.store.scan_databases(project_id):
+            items.extend(
+                json.loads(row[0])
+                for row in db.execute(f"SELECT data FROM records WHERE {where}", params)
+            )
         items.sort(key=lambda item: item["seq"])
         cursor = high if bootstrap else after
         if items:
