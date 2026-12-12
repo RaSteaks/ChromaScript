@@ -10,6 +10,7 @@ from chromascript.encoding import check_probe, command, encode
 from chromascript.errors import ChromaError
 from chromascript.models import ColorPipeline, DeliveryPreset, RenderSettings
 from chromascript.presets import builtins
+from chromascript.tools import require_tool
 
 
 def hlg_preset(identifier, **changes):
@@ -48,7 +49,7 @@ def native_yuv_samples(path, pixel_format, width, height, points):
                "yuva444p12le": (12, 1, 1, True)}
     depth, sx, sy, alpha = formats[pixel_format]
     result = subprocess.run([
-        "ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0",
+        require_tool("ffmpeg"), "-v", "error", "-i", str(path), "-map", "0:v:0",
         "-frames:v", "1", "-pix_fmt", pixel_format, "-f", "rawvideo", "pipe:1",
     ], capture_output=True, check=True)
     values = np.frombuffer(result.stdout, "<u2").astype(np.float64)
@@ -73,7 +74,7 @@ def native_yuv_samples(path, pixel_format, width, height, points):
 
 @pytest.mark.integration
 @pytest.mark.parametrize("identifier", [
-    "hdr-hlg", "prores-3", "uncompressed-yuv10", "prores-4",
+    "hdr-hlg", "prores-3", "uncompressed-yuv10", "prores-4", "prores-5",
 ])
 def test_saturated_aces_light_survives_hlg_video(tmp_path, identifier):
     preset = hlg_preset(identifier)
@@ -84,7 +85,8 @@ def test_saturated_aces_light_survives_hlg_video(tmp_path, identifier):
     if preset.alpha:
         # Non-8-bit-aligned coverage catches an alphamerge downgrade or applying
         # limited video range to Alpha while retaining HDR RGB in the other branch.
-        scene[..., 3] = np.repeat([0.123, 0.287, 0.501, 0.877], 32)
+        # Include coverage outside nominal video black/white to catch clipping.
+        scene[..., 3] = np.repeat([0, 0.025, 0.123, 0.287, 0.501, 0.877, 0.975, 1], 16)
     pixels = render_output(scene, "HLG", preset.alpha)
     expected = pq_nits(render_output(scene, "PQ", preset.alpha)[..., :3])
     assert pixels[..., :3].max() > 1.03
@@ -98,7 +100,7 @@ def test_saturated_aces_light_survives_hlg_video(tmp_path, identifier):
     assert verified["passed"], verified["issues"]
     assert verified["encoder_input_precision"] == "32-bit float RGB"
     assert verified["hlg_extended_range"]
-    points = [(16, 32), (48, 32), (80, 32), (112, 32)]
+    points = [(x, 32) for x in range(8, settings.width, 16)]
     decoded = native_yuv_samples(
         target, verified["video"]["pix_fmt"], settings.width, settings.height, points,
     )
@@ -163,7 +165,7 @@ def test_hlg_full_rgb16_still_encodes_representable_values(tmp_path):
     assert not verified["hlg_extended_range"]
     assert verified["video"]["pix_fmt"] == "gbrp16le"
     result = subprocess.run([
-        "ffmpeg", "-v", "error", "-i", str(target), "-frames:v", "1",
+        require_tool("ffmpeg"), "-v", "error", "-i", str(target), "-frames:v", "1",
         "-pix_fmt", "gbrp16le", "-f", "rawvideo", "pipe:1",
     ], capture_output=True, check=True)
     decoded = np.frombuffer(result.stdout, "<u2").reshape(3, 32, 96)

@@ -272,17 +272,19 @@ def command(preset: DeliveryPreset, settings: RenderSettings, destination: Path,
             + (f":chromal={chroma_location}" if chroma_location else "")
         )
         if floating and alpha:
-            # Dropping float Alpha via format/swscale clips RGB super-whites.
-            # Rewire RGB planes without conversion, process coverage separately,
-            # then merge individual planes (alphamerge would reduce to 8 bits).
+            # Keep float RGB intact until zscale so HLG retains super-whites.
+            # Quantize the separate coverage branch as full-range GBRA before
+            # alphaextract. Converting float gray afterwards can expand video
+            # range on alpha. Merge the planes directly to avoid 8-bit alphamerge.
             color_pixel = pixel.replace("yuva", "yuv", 1)
             alpha_depth = pixel_format_info(pixel)["components"][3]["bit_depth"]
-            gray = "gray" if alpha_depth == 8 else f"gray{alpha_depth}le"
+            alpha_pixel = "gbrap" if alpha_depth == 8 else f"gbrap{alpha_depth}le"
             video_filter = (
                 "split[rgbin][ain];[rgbin]"
                 "mergeplanes=map0p=0:map1p=1:map2p=2:format=gbrpf32le,"
                 f"{conversion},format={color_pixel},extractplanes=y+u+v[y][u][v];"
-                f"[ain]alphaextract,format={gray}[a];[y][u][v][a]"
+                "[ain]zscale=matrixin=gbr:matrix=gbr:rangein=full:range=full,"
+                f"format={alpha_pixel},alphaextract[a];[y][u][v][a]"
                 f"mergeplanes=map0s=0:map1s=1:map2s=2:map3s=3:format={pixel}"
             )
         else:

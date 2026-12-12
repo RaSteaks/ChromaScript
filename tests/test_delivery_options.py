@@ -8,7 +8,12 @@ import pytest
 from chromascript.delivery import configured_output, delivery_options
 from chromascript.encoding import check_probe, encode
 from chromascript.errors import ChromaError
-from chromascript.models import ColorPipeline, DeliveryConfiguration, RenderSettings
+from chromascript.models import (
+    OUTPUT_ENCODINGS,
+    ColorPipeline,
+    DeliveryConfiguration,
+    RenderSettings,
+)
 from chromascript.operations import execute
 from chromascript.service import Service
 
@@ -43,6 +48,28 @@ def test_new_project_default_delivery_uses_exact_srgb_video(tmp_path):
     with pytest.raises(ChromaError) as error:
         execute(service, "submit_default_delivery", {**args, "idempotency_key": "legacy"})
     assert error.value.code == "video_color_tags"
+
+
+@pytest.mark.gpu
+def test_every_project_transform_has_an_exact_default_or_explicit_error(tmp_path):
+    service = Service(tmp_path)
+    project = service.create_project("default color")["project"]["id"]
+    scene = service.create_scene(project)["record"]["id"]
+    settings = RenderSettings(width=32, height=32, frames=1)
+    for output in OUTPUT_ENCODINGS:
+        service.set_color_pipeline(project, ColorPipeline(output=output))
+        if output in {"Rec.709", "Rec.709-Gamma2.6", "P3-Gamma2.4", "P3-Gamma2.6"}:
+            with pytest.raises(ChromaError) as error:
+                service.submit_default_delivery(scene, settings, output)
+            assert error.value.code == "video_color_tags"
+            continue
+        job = service.submit_default_delivery(scene, settings, output)["job"]
+        preset = service.store.get("snapshot", job["id"])["outputs"][0]
+        assert preset["color"]["output"] == output
+        if output == "ACEScct":
+            assert (preset["container"], preset["bit_depth"], preset["alpha"]) == ("exr", 16, True)
+        if output == "P3-PQ":
+            assert (preset["codec"], preset["profile"]) == ("libx265", "main10")
 
 
 def test_clone_retains_implicit_legacy_pipeline(tmp_path):
@@ -361,6 +388,19 @@ def test_cli_direct_fields_and_explicit_conflicts(tmp_path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert service.store.list("job")[0]["outputs"][0]["color"]["output"] == "HLG"
+    # Quality and range flags must not pin the implicit 8-bit HEVC profile.
+    for flags, color, quality, value in [
+        (["--gamma", "hlg", "--crf", "22"], "HLG", "crf", 22),
+        (["--color-output", "PQ", "--bitrate-kbps", "10000"], "PQ", "bitrate_kbps", 10000),
+        (["--color-output", "HLG", "--data-range", "limited"], "HLG", "data_range", "limited"),
+    ]:
+        result = runner.invoke(app, [*common, "--codec", "hevc", *flags])
+        assert result.exit_code == 0, result.output
+        output = service.store.list("job")[0]["outputs"][0]
+        assert (output["profile"], output["bit_depth"], output["color"]["output"]) == (
+            "main10", 10, color
+        )
+        assert output[quality] == value
     result = runner.invoke(app, [*common, "--gamma", "srgb"])
     assert result.exit_code == 0, result.output
     assert service.store.list("job")[0]["outputs"][0]["color"]["output"] == "sRGB"

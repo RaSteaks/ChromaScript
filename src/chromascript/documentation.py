@@ -319,6 +319,9 @@ DOCUMENTS["color"] += (
 
 # Export intent is frozen with the same revision/format recipe across every transport.
 DOCUMENTS["delivery"] += (
+    " submit_default_delivery preserves the saved project encoding. ACEScg, ACES2065-1 and "
+    "ACEScct use EXR. PQ, P3-PQ and HLG use HEVC Main 10. sRGB, Display-P3 and Gamma 2.2 "
+    "use ProRes. Pure Gamma 2.4 or 2.6 returns video_color_tags. "
     " New deliveries automatically publish a folder beneath export_directory (an optional "
     "absolute parent path, default project/交付 or workspace/exports for legacy storage). "
     "get_delivery_export_options returns "

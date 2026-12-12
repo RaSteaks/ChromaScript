@@ -1478,25 +1478,41 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         from .delivery import delivery_options
 
         record, _, _ = self.scene(scene_id)
-        pipeline = self.get_project(record["project_id"])["color_pipeline"]
-        if pipeline["output"] == "sRGB":
-            # New SDR defaults use exactly tagged ProRes without redefining prores-3.
-            configuration = DeliveryConfiguration.model_validate(
-                delivery_options(DeliveryConfiguration(container="mov", codec="prores"))[
-                    "configuration"
-                ]
-            )
-            return self.submit_configured_delivery(
-                scene_id, settings, [configuration], idempotency_key
-            )
+        output = ColorPipeline.model_validate(
+            self.get_project(record["project_id"])["color_pipeline"]
+        ).output
+        # Keep established preset identities for existing project defaults.
         selected = {
             "ACEScg": "exr-16-zip",
             "ACES2065-1": "aces2065-archive",
-            "Rec.709": "prores-3",
             "PQ": "hdr-pq",
             "HLG": "hdr-hlg",
-        }[pipeline["output"]]
-        return self.submit_delivery(scene_id, settings, [selected], idempotency_key)
+        }.get(output)
+        if selected:
+            return self.submit_delivery(scene_id, settings, [selected], idempotency_key)
+
+        # Scene log belongs in EXR. Display defaults require exact native tags,
+        # even when the linked format picker would suggest a different encoding.
+        if output == "ACEScct":
+            request = DeliveryConfiguration(
+                container="exr", codec="exr", color_output=output, alpha_mode="straight"
+            )
+        elif issue := video_tag_issue(output):
+            raise ChromaError("video_color_tags", issue)
+        elif output == "P3-PQ":
+            request = DeliveryConfiguration(container="mp4", codec="hevc", color_output=output)
+        else:
+            request = DeliveryConfiguration(container="mov", codec="prores", color_output=output)
+        configuration = DeliveryConfiguration.model_validate(
+            delivery_options(request, "color_output")["configuration"]
+        )
+        if configuration.codec != request.codec or configuration.color_output != output:
+            raise ChromaError(
+                "delivery_unavailable", "本机没有匹配此项目色彩设置的默认交付格式。", output=output
+            )
+        return self.submit_configured_delivery(
+            scene_id, settings, [configuration], idempotency_key
+        )
 
     @operation(
         "Read the exact-combination verification matrix; format families are not blanket-certified."

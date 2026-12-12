@@ -204,27 +204,11 @@ def render(
                 )
             if crf is not None and bitrate_kbps is not None:
                 raise ChromaError("delivery_arguments", "请选择 CRF 或目标码率。")
-            initial = {"container": container, **({"codec": codec} if codec is not None else {})}
-            base = call(
-                workspace,
-                "get_delivery_options",
-                {"configuration": initial, "changed_field": "codec" if codec else "container"},
-            )["configuration"]
-            if codec is not None and base["codec"] != codec:
-                raise ChromaError("delivery_arguments", "该封装不支持指定编码，请修改封装或编码。")
-            if color_output is not None:
-                from .models import OUTPUT_ENCODINGS
-
-                if color_output in OUTPUT_ENCODINGS:
-                    base["color_space"], base["gamma"] = OUTPUT_ENCODINGS[color_output]
-            if color_space is not None or gamma is not None:
-                # Let the shared operation infer missing color components and
-                # report invalid values through the same structured error path.
-                base = {
-                    k: v
-                    for k, v in {**base, **explicit}.items()
-                    if k not in {"color_output", "color_space", "gamma"} or k in explicit
-                }
+            # Resolve all supplied fields together. Expanding defaults first
+            # would pin Main/8-bit before the resolver sees an HDR transfer.
+            explicit["container"] = container
+            if codec is not None:
+                explicit["codec"] = codec
             if crf is not None:
                 explicit.update(quality_mode="crf", crf=crf)
             if bitrate_kbps is not None:
@@ -232,10 +216,7 @@ def render(
             resolved = call(
                 workspace,
                 "get_delivery_options",
-                {
-                    "configuration": {**base, **explicit},
-                    "changed_field": next(reversed(explicit), None),
-                },
+                {"configuration": explicit},
             )["configuration"]
             # Defaults may adapt, but an explicitly supplied CLI value must not silently change.
             conflicts = [field for field, value in explicit.items() if resolved[field] != value]
