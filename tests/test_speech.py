@@ -176,6 +176,55 @@ def test_preflight_schema_and_pending_guard(project, provider, monkeypatch):
     assert error.value.code == "speech_not_retried" and len(provider["calls"]) == 1
 
 
+@pytest.mark.parametrize("partitioned", [False, True])
+@pytest.mark.parametrize(("operation", "kind", "handoff"), [
+    ("generate_speech", "speech", "speech.download_speech"),
+    ("generate_music", "music", "cloud_music.download_music"),
+    ("analyze_media", "analysis", "media_analysis.analyze"),
+])
+def test_restart_recovers_abandoned_cloud_requests_without_rebilling(
+    project, monkeypatch, partitioned, operation, kind, handoff
+):
+    service, args = project
+    if partitioned:
+        service.migrate_workspace_storage()
+    if kind != "speech":
+        args["request"] = {"prompt": "Offline test"}
+    if kind == "analysis":
+        del args["name"]
+    root = service.store.root
+    pid = args["project_id"]
+    attempts = []
+
+    def interrupted(*_):
+        # Simulate process loss after reservation, outside the ordinary
+        # Exception handler. Another service cannot recover a live request.
+        attempts.append(operation)
+        observer = Service(root)
+        assert observer.store.list(kind + "_request")[0]["status"] == "pending"
+        raise InterruptedGeneration
+
+    class InterruptedGeneration(BaseException):
+        pass
+
+    monkeypatch.setattr("chromascript." + handoff, interrupted)
+    with pytest.raises(InterruptedGeneration):
+        execute(service, operation, args)
+    restarted = Service(root)
+    recovered = restarted.store.list(kind + "_request")[0]
+    assert (recovered["status"], recovered["error_code"]) == ("failed", "cloud_interrupted")
+    if not partitioned:
+        restarted.migrate_workspace_storage()
+    restarted.update_project(pid, name="Recovered")
+    restarted.archive_project(pid)
+    restarted.export_project_folder(pid, str(root.parent / "backup"))
+    restarted.archive_project(pid, False)
+    with pytest.raises(ChromaError) as error:
+        execute(restarted, operation, args)
+    assert error.value.code == kind + "_not_retried"
+    assert attempts == [operation]
+
+
 def test_pcm_limits_and_missing_layout(project, provider, monkeypatch):
     service, args = project
     monkeypatch.setattr("chromascript.speech.MAX_INPUT_BYTES", 100)

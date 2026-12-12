@@ -94,12 +94,31 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         # Analysis is an independent cloud lane and always retains ZDR routing.
         self.media_analysis_lock = threading.Lock()
         self.store = Store(root)
-        # Startup recovery can write estimate records. Acquire the same lease as
-        # requests here so the first transient preview leaves no new workspace file.
-        with workspace_guard(self.store.root):
+        # The OS releases a crashed daemon's shared request leases. The exclusive
+        # lease also covers legacy reservations that have no process metadata.
+        with workspace_guard(self.store.root, exclusive="if_idle") as idle:
+            if idle:
+                self._recover_cloud_requests()
             recover_samples(self.store)
         self.export_roots = [self.store.root, *[p.resolve() for p in export_roots or []]]
         self._renderer: Renderer | None = None
+
+    def _recover_cloud_requests(self) -> None:
+        # A provider may already have charged the request. Preserve the key,
+        # fingerprint and private files, and never issue a second request here.
+        for _, db in self.store.scan_databases():
+            pending = db.execute(
+                "SELECT kind,id,data FROM records "
+                "WHERE kind IN ('speech_request','music_request','analysis_request') "
+                "AND json_extract(data,'$.status')='pending'"
+            ).fetchall()
+            for kind, rid, data in pending:
+                record = json.loads(data)
+                record.update(status="failed", error_code="cloud_interrupted")
+                db.execute(
+                    "UPDATE records SET data=? WHERE kind=? AND id=? AND data=?",
+                    (canonical(record), kind, rid, data),
+                )
 
     @property
     def renderer(self) -> Renderer:

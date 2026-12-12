@@ -514,13 +514,23 @@ def _verify_source_hash(kind: str, entry: dict[str, Any], actual: str) -> None:
 
 
 @contextmanager
-def workspace_guard(root: Path, exclusive: bool = False) -> Iterator[None]:
+def workspace_guard(root: Path, exclusive: bool | Literal["if_idle"] = False) -> Iterator[bool]:
     # All transport operations take a shared lease, including nonserialized
     # cloud calls. Migration cannot cut over while a request is publishing files.
     with (root / 'storage.lock').open('a') as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        # A second service may start while an existing daemon is generating
+        # audio. Only a successful exclusive lease proves no request is live.
+        if exclusive == "if_idle":
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                exclusive = True
+            except BlockingIOError:
+                exclusive = False
+                fcntl.flock(handle, fcntl.LOCK_SH)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
         try:
-            yield
+            yield exclusive
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
 

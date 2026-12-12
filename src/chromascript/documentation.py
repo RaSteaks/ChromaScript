@@ -800,7 +800,9 @@ DOCUMENTS["project-storage"] = (
     "Restore a whole folder under workspace/项目; project.json and project.sqlite3 identify it. "
     "Duplicate project IDs are rejected, not silently cloned. Use clone_project for a new identity. "
     "Finder moves while the service is stopped are supported; never move/delete a live writing project. "
-    "Project rename/archive operations reject active work and relocate folders. Default deliveries "
+    "Project rename/archive operations reject active work and relocate folders. On idle service "
+    "startup, abandoned speech, music and analysis reservations become failed (cloud_interrupted). "
+    "Their keys remain reserved because a provider may already have billed the request. Default deliveries "
     "use project/交付; explicit external destinations stay frozen. Completed internal deliveries "
     "remain readable after relocation; interrupted jobs with moved frozen destinations require a new submission."
 )
