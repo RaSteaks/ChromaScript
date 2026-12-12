@@ -33,7 +33,6 @@ export function SequenceViewer({
   playing,
   scrubbing,
   active,
-
   onSeen,
   durationHasAudio,
 }: {
@@ -48,7 +47,7 @@ export function SequenceViewer({
   active: boolean;
   onSeen: (key: string, revision: string) => void;
 }) {
-  const hit = clipAt(sequence, playhead);
+  const hit = useMemo(() => clipAt(sequence, playhead), [sequence, playhead]);
   // Pin source selection to cuts. Advancing one frame need not prefetch
   // or walk the clip list again while the same clip stays visible.
   const currentClip = hit?.clip;
@@ -89,45 +88,54 @@ export function SequenceViewer({
     }
     return specs;
   }, [cache, sequence]);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [retry, setRetry] = useState(0);
+  const [errors, setErrors] = useState<
+    Record<string, { revision: string; message: string } | undefined>
+  >({});
   const loading = useRef(new Set<string>());
   useEffect(() => {
+    if (!active) return;
     for (const clip of mounted) {
       if (scrubbing && clip !== currentClip) continue;
       const key = workKey(clip.work);
       const summary = works[key];
       if (!summary || summary.missing) continue;
-      // Reload when the saved work revision changes (e.g. an agent applied feedback).
+      // Pin the read to the polled revision. A failure remains visible until
+      // explicit retry or a new revision, even during playback and polling.
       if (
         cache[key]?.revision === summary.revision_id ||
+        errors[key]?.revision === summary.revision_id ||
         loading.current.has(key)
       )
         continue;
       loading.current.add(key);
       void call<{ scene: Scene | MotionSpec; revision_id: string }>(
         clip.work.kind === "motion_scene" ? "get_motion_scene" : "get_scene",
-        { scene_id: clip.work.id },
+        { scene_id: clip.work.id, revision_id: summary.revision_id },
       )
         .then((reply) => {
           setCache((c) => ({
             ...c,
             [key]: { revision: reply.revision_id, spec: reply.scene },
           }));
-          setErrors((e) => ({ ...e, [key]: "" }));
+          setErrors((e) => ({ ...e, [key]: undefined }));
         })
         .catch((cause: unknown) =>
           setErrors((e) => ({
             ...e,
-            [key]: cause instanceof Error ? cause.message : String(cause),
+            [key]: {
+              revision: summary.revision_id,
+              message: cause instanceof Error ? cause.message : String(cause),
+            },
           })),
         )
         .finally(() => loading.current.delete(key));
     }
-  }, [mounted, works, cache, retry, scrubbing, currentClip]);
+  }, [active, mounted, works, cache, errors, scrubbing, currentClip]);
 
   const key = hit ? workKey(hit.clip.work) : "";
   const summary = hit ? works[key] : undefined;
+  const error =
+    errors[key]?.revision === summary?.revision_id ? errors[key]?.message : "";
   const loaded = hit ? cache[key] : undefined;
   // The daemon bounds the proxy raster while retaining the logical shader canvas.
   const live = useLivePreview(
@@ -220,7 +228,7 @@ export function SequenceViewer({
             }}
           />
         )}
-        {hit && !loaded && !errors[key] && !summary?.missing && (
+        {hit && !loaded && !error && !summary?.missing && (
           <div className="viewer-gap" role="status">
             正在读取作品…
           </div>
@@ -261,9 +269,11 @@ export function SequenceViewer({
           </Button>
         )}
       </div>
-      <Notice error text={(hit && errors[key]) || live.error || ""} />
-      {hit && errors[key] && (
-        <Button onClick={() => setRetry((n) => n + 1)}>重试读取作品</Button>
+      <Notice error text={error || live.error || ""} />
+      {error && (
+        <Button onClick={() => setErrors((e) => ({ ...e, [key]: undefined }))}>
+          重试读取作品
+        </Button>
       )}
     </div>
   );

@@ -159,6 +159,10 @@ class SequenceOperations:
                 rate = json.loads(fps) if fps else None
                 if rate:
                     rate.pop("schema_version", None)
+                # Untagged motion revisions predate the float engine. Match
+                # get_motion_scene and the compositor without rewriting history.
+                if kind == "motion_scene" and engine is None:
+                    engine = "remotion-sdr-v1"
                 # WGSL works have no intrinsic duration, size or frame rate; the sequence samples them.
                 works[f"{kind}:{identity}"] = {
                     "kind": kind,

@@ -344,6 +344,14 @@ export function SequenceEditor({
   }, [feedback]);
 
   /* ------------------------------------------------------------ loading */
+  const resetHistory = useCallback(() => {
+    // Undo entries contain both tracks. Once either baseline is replaced by
+    // another client, replaying them could save old clips under a new revision.
+    setPast([]);
+    setFuture([]);
+    setMatched(null);
+  }, []);
+
   useEffect(() => {
     if (!projectId) return;
     const controller = new AbortController();
@@ -366,9 +374,7 @@ export function SequenceEditor({
         setAudio(aud.timeline.clips);
         setAssets(aud.assets);
         setFormatChosen(false);
-        setMatched(null);
-        setPast([]);
-        setFuture([]);
+        resetHistory();
         setSelection(new Set());
       })
       .catch((cause: unknown) => {
@@ -382,7 +388,7 @@ export function SequenceEditor({
         );
       });
     return () => controller.abort();
-  }, [projectId, reload]);
+  }, [projectId, reload, resetHistory]);
 
   // Follow external changes: work revisions (agent edits) always refresh; the
   // sequence itself is adopted only when there is no local draft to protect.
@@ -428,6 +434,7 @@ export function SequenceEditor({
             clips: reply.timeline.clips,
           });
           setAudio(reply.timeline.clips);
+          resetHistory();
         }
       })
       .catch((cause: unknown) => {
@@ -435,31 +442,43 @@ export function SequenceEditor({
           setNotice(cause instanceof Error ? cause.message : String(cause));
       });
     return () => controller.abort();
-  }, [active, projectId, poolRefresh, audioRefresh]);
+  }, [active, projectId, poolRefresh, audioRefresh, resetHistory]);
   useEffect(() => {
     if (!projectId || !active || loadError) return;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
-      void call<SequenceReply>("get_project_sequence", {
-        project_id: projectId,
-      })
+      const base = draftRef.current.saved;
+      void call<SequenceReply>(
+        "get_project_sequence",
+        {
+          project_id: projectId,
+        },
+        controller.signal,
+      )
         .then((reply) => {
+          // A save or reload may have completed while this read was in flight.
+          if (controller.signal.aborted || draftRef.current.saved !== base)
+            return;
           setWorks((w) => ({ ...w, ...reply.works }));
-          const { dirty: isDirty, saved: current } = draftRef.current;
           if (
-            !isDirty &&
-            current &&
-            reply.revision_id !== current.revision_id
+            !draftRef.current.dirty &&
+            base &&
+            reply.revision_id !== base.revision_id
           ) {
             setSaved(reply);
             setSequence(reply.sequence);
+            resetHistory();
           }
         })
         .catch(() => {
           /* Transient polling failures keep the current view. */
         });
     }, 4000);
-    return () => window.clearInterval(timer);
-  }, [projectId, active, loadError]);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
+  }, [projectId, active, loadError, resetHistory]);
 
   // Waveform peaks per referenced asset (display aid only).
   useEffect(() => {

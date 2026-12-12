@@ -65,7 +65,8 @@ export function MediaPool({
               "three-float-v1": "Three.js",
               "python-float-v1": "Python",
             } as Record<string, string>
-          )[s.engine ?? works["motion_scene:" + s.id]?.engine] ?? "动画",
+          )[s.engine ?? works["motion_scene:" + s.id]?.engine ?? "unknown"] ??
+          "动画",
       })),
       ...assets.map((a) => ({
         key: `audio:${a.id}`,

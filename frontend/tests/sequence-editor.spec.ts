@@ -639,6 +639,150 @@ test("unseen revisions survive navigation until their clip is presented", async 
   await expect(clip).not.toContainText("新修订");
 });
 
+test("a legacy SDR sequence from an older daemon still opens", async ({
+  page,
+}) => {
+  const { call, project, react } = await setup(page);
+  const work = { kind: "motion_scene", id: react.record.id };
+  await call("set_project_sequence", {
+    project_id: project.id,
+    expected_revision_id: "0",
+    sequence: {
+      width: 320,
+      height: 180,
+      tracks: [
+        {
+          clips: [
+            {
+              id: "legacy",
+              work,
+              start_frame: 0,
+              source_start_frame: 0,
+              duration_frames: 30,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  await page.route("**/api/operations/get_project_sequence", async (route) => {
+    const response = await route.fetch();
+    const body: SequenceReply = await response.json();
+    if (body.project_id === project.id)
+      body.works["motion_scene:" + work.id].engine = null;
+    await route.fulfill({ response, json: body });
+  });
+  await page.reload();
+  await page.getByLabel("当前项目", { exact: true }).selectOption(project.id);
+  await expect(page.locator(".timeline-clip.engine-react")).toBeVisible();
+  await expect(page.locator(".viewer-status")).toContainText("React SDR");
+});
+
+test("external sequence and audio revisions invalidate whole-timeline history", async ({
+  page,
+}) => {
+  const { call, project, wgsl } = await setup(page);
+  const project_id = project.id;
+  await pool(page)
+    .getByRole("option", { name: new RegExp(wgsl.scene.name) })
+    .click();
+  await page.keyboard.press(".");
+  const save = page.getByRole("button", { name: "保存序列", exact: true });
+  const toolbar = page.getByRole("toolbar", { name: "剪辑工具" });
+  const undo = toolbar.getByRole("button", { name: /撤销/ });
+  const redo = toolbar.getByRole("button", { name: /重做/ });
+  await save.click();
+  await expect(toolbar.locator(".save-state")).toContainText("已保存");
+  const clips = page.locator(".timeline-track.video .timeline-clip");
+  await clips.first().click();
+  const name = page.getByLabel("片段名称");
+  await name.fill("Temporary");
+  await name.press("Enter");
+  await undo.click();
+  await expect(undo).toBeEnabled();
+  await expect(redo).toBeEnabled();
+  await expect(save).toBeDisabled();
+
+  const saved = await call<SequenceReply>("get_project_sequence", {
+    project_id,
+  });
+  const first = saved.sequence.tracks[0].clips[0];
+  saved.sequence.tracks[0].clips.push({
+    ...first,
+    id: "external",
+    label: "Remote edit",
+    start_frame: first.duration_frames,
+  });
+  await call("set_project_sequence", {
+    project_id,
+    expected_revision_id: saved.revision_id,
+    sequence: saved.sequence,
+  });
+  await expect(clips).toHaveCount(2, { timeout: 10000 });
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
+  await page.keyboard.press("Meta+z");
+  await expect(clips.last()).toContainText("Remote edit");
+
+  // Even an undo of a video-only edit could restore an older soundtrack.
+  await clips.first().click();
+  await name.fill("Local edit");
+  await name.press("Enter");
+  await save.click();
+  await expect(toolbar.locator(".save-state")).toContainText("已保存");
+  await expect(undo).toBeEnabled();
+  const { asset } = await call<{ asset: { id: string } }>("create_audio", {
+    project_id,
+    name: "Remote soundtrack",
+    spec: { duration_seconds: 2 },
+  });
+  await call("set_project_audio", {
+    project_id,
+    expected_revision_id: "0",
+    timeline: { clips: [{ asset_id: asset.id }] },
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  const audio = page
+    .locator(".timeline-clip")
+    .filter({ hasText: "Remote soundtrack" });
+  await expect(audio).toBeVisible();
+  await expect(undo).toBeDisabled();
+  await page.keyboard.press("Meta+z");
+  await expect(audio).toBeVisible();
+  await expect(save).toBeDisabled();
+});
+
+test("a failed monitor source waits for retry on the same revision", async ({
+  page,
+}) => {
+  const { wgsl } = await setup(page);
+  let reads = 0;
+  await page.route("**/api/operations/get_scene", (route) => {
+    // The media pool also reads the current work to establish its metadata.
+    if (route.request().postDataJSON().revision_id !== wgsl.revision_id)
+      return route.continue();
+    if (++reads > 1) return route.continue();
+    return route.fulfill({
+      status: 503,
+      json: { error: { message: "读取作品暂不可用" } },
+    });
+  });
+  await pool(page)
+    .getByRole("option", { name: new RegExp(wgsl.scene.name) })
+    .click();
+  await page.keyboard.press(".");
+  const retry = page.getByRole("button", { name: "重试读取作品" });
+  await expect(retry).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator(".viewer-status")).toContainText("源帧 1");
+  await expect(retry).toBeVisible();
+  expect(reads).toBe(1);
+  await retry.click();
+  await expect(page.locator(".viewer-picture img")).toBeVisible();
+  await expect(retry).toHaveCount(0);
+  expect(reads).toBe(2);
+});
+
 test("toast stack preserves layout, pauses on hover and keeps errors dismissible", async ({
   page,
 }) => {

@@ -819,9 +819,10 @@ export function SequenceTimeline({
 }
 
 export function engineClass(summary: WorkSummary | undefined): string {
-  if (!summary) return "missing";
+  if (!summary || summary.missing) return "missing";
   if (summary.kind === "scene") return "wgsl";
-  if (summary.engine.startsWith("remotion")) return "react";
+  if (summary.engine === null || summary.engine.startsWith("remotion"))
+    return "react";
   if (summary.engine.startsWith("python")) return "python";
   return "three";
 }

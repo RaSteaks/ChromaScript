@@ -116,6 +116,21 @@ def test_sequence_reads_and_revision_conflicts(tmp_path):
     assert missing["missing"] and missing["id"] == sid
 
 
+def test_sequence_legacy_motion_keeps_sdr_engine_without_rewriting_revision(tmp_path):
+    service = Service(tmp_path)
+    pid = service.create_project("Legacy cut")["project"]["id"]
+    motion = service.create_motion_scene(pid, engine="remotion-sdr-v1")
+    mid, rid = motion["record"]["id"], motion["revision_id"]
+    legacy = service.store.get("motion_revision", rid)
+    del legacy["scene"]["engine"]
+    service.store.put("motion_revision", rid, legacy)
+    save(service, pid, [{"clips": [clip(mid, kind="motion_scene")]}])
+    summary = service.get_project_sequence(pid)["works"][f"motion_scene:{mid}"]
+    assert summary["engine"] == service.get_motion_scene(mid)["scene"]["engine"] == "remotion-sdr-v1"
+    assert not summary["missing"]
+    assert service.store.get("motion_revision", rid) == legacy
+
+
 @pytest.mark.parametrize(
     "tracks",
     [

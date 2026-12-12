@@ -30,7 +30,8 @@ export type WorkSummary = {
   kind: WorkKind;
   id: string;
   name: string;
-  engine: string;
+  // A running pre-upgrade service may return null for untagged SDR revisions.
+  engine: string | null;
   revision_id: string;
   // Motion works have a finite authored length; WGSL scenes are unbounded in time.
   frames: number | null;

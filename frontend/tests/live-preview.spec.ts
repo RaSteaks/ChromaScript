@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
-import { mkdirSync } from "node:fs";
 import type { SceneReply } from "../src/types";
+import { openPreview } from "./workspace-navigation";
 
 // Use the real 720p native renderer with a small, time-varying shader. Intercept only
 // timing/failures when a test needs deterministic concurrency or recovery evidence.
@@ -39,12 +39,12 @@ async function scene(page: Page) {
   await page
     .getByLabel("当前项目", { exact: true })
     .selectOption(project.project.id);
-  await page
-    .getByRole("button", { name: "继续编辑与预览", exact: true })
-    .click();
+  await openPreview(page);
   const image = page.locator(".live-preview-image");
   await expect(image).toBeVisible();
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible();
+  // Each test has a fresh browser context, so Code starts with closed panels.
+  await page.locator("summary").filter({ hasText: "场景参数" }).click();
   return { call, created, project, image };
 }
 
@@ -76,6 +76,7 @@ test("live draft changes update immediately without saving or creating jobs", as
   await expect(
     page.getByRole("button", { name: "渲染当前帧", exact: true }),
   ).toBeDisabled();
+  await page.locator("summary").filter({ hasText: "原始 ACEScg 数值" }).click();
   await expect(
     page.getByText("渲染当前帧后可取样", { exact: true }),
   ).toBeVisible();
@@ -107,9 +108,8 @@ test("live draft changes update immediately without saving or creating jobs", as
     return context.getImageData(10, 10, 1, 1).data[3];
   });
   expect(alpha).toBe(128);
-  mkdirSync("../reports", { recursive: true });
   await page.screenshot({
-    path: "../reports/live-preview-desktop.png",
+    path: test.info().outputPath("live-preview-desktop.png"),
     fullPage: true,
   });
 });
@@ -155,7 +155,7 @@ test("fixed ACEScg generation and sRGB preview remain independent of delivery", 
     ),
   ).toBe(true);
   await page.screenshot({
-    path: "../reports/color-workflow-mobile.png",
+    path: test.info().outputPath("color-workflow-mobile.png"),
     fullPage: true,
   });
 });
@@ -164,7 +164,10 @@ test("canvas specifications are edited in preview and shared with delivery", asy
   page,
 }) => {
   const { call, project, image } = await scene(page);
-  const settings = page.getByRole("region", { name: "画面规格", exact: true });
+  const settings = page.locator("details.code-disclosure").filter({
+    has: page.locator("summary").filter({ hasText: "画面规格" }),
+  });
+  await settings.locator("summary").click();
   await expect(settings.getByLabel("宽度", { exact: true })).toBeVisible();
   await settings.getByLabel("画面尺寸", { exact: true }).selectOption("竖屏");
   await expect(settings.getByLabel("宽度", { exact: true })).toHaveValue(
@@ -425,9 +428,8 @@ test("live preview respects IME, keyboard timeline and narrow accessibility", as
     .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
     .analyze();
   expect(accessibility.violations).toEqual([]);
-  mkdirSync("../reports", { recursive: true });
   await page.screenshot({
-    path: "../reports/live-preview-mobile.png",
+    path: test.info().outputPath("live-preview-mobile.png"),
     fullPage: true,
   });
 });
