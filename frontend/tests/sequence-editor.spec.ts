@@ -1046,6 +1046,60 @@ test("draft soundtrack previews new assets and survives pool refresh", async ({
   await expect(media).toHaveCount(0);
 });
 
+test("Python chapter files load, preview and save with engine-specific paths", async ({
+  page,
+}) => {
+  const { call, project } = await setup(page);
+  const work = await call<MotionReply>("create_motion_scene", {
+    project_id: project.id,
+    spec: {
+      engine: "python-float-v1",
+      name: "Modular Python",
+      width: 160,
+      height: 90,
+      frames: 2,
+      code: `import numpy as np
+from chapter import level
+
+def render(t, frame, width, height):
+    return np.full((height, width, 3), level, dtype=np.float32)`,
+      files: { "chapter.py": "level = 0.5" },
+    },
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await pool(page)
+    .getByRole("option", { name: /Modular Python/ })
+    .dblclick();
+  await expect(page.locator(".python-frame img")).toBeVisible();
+  await page.locator("summary").filter({ hasText: "源码设置" }).click();
+  await page.getByRole("button", { name: "添加分章文件" }).click();
+  const input = page.getByLabel("分章文件路径", { exact: true });
+  const add = page.getByRole("button", { name: "添加文件", exact: true });
+  for (const path of ["part.ts", "intro-2.py", "1bad.py", "animation.py"]) {
+    await input.fill(path);
+    await add.click();
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+  }
+  await input.fill("chapters/intro_2.py");
+  await add.click();
+  await expect(page.getByLabel("源码文件", { exact: true })).toHaveValue(
+    "chapters/intro_2.py",
+  );
+  const updated = page.waitForResponse((response) =>
+    response.url().endsWith("/update_motion_scene"),
+  );
+  await page.getByRole("button", { name: "保存作品", exact: true }).click();
+  expect((await updated).ok()).toBe(true);
+  const saved = await call<MotionReply>("get_motion_scene", {
+    scene_id: work.record.id,
+  });
+  expect(Object.keys(saved.scene.files ?? {}).sort()).toEqual([
+    "chapter.py",
+    "chapters/intro_2.py",
+  ]);
+  expect(saved.scene.files?.["chapter.py"]).toBe("level = 0.5");
+});
+
 test("Python uses sequence frame and canvas, and exports without a browser renderer", async ({
   page,
 }, testInfo) => {
@@ -1137,4 +1191,21 @@ def render(t, frame, width, height):
   await expect(
     page.getByRole("button", { name: "导出动画", exact: true }),
   ).toBeEnabled();
+  const samples = page.getByLabel("时间采样", { exact: true });
+  await expect(samples.locator("option")).toHaveCount(1);
+  await expect(samples).toHaveValue("1");
+  await expect(samples).toBeDisabled();
+  const mode = page.getByLabel("导出模式", { exact: true });
+  const depth = page.getByLabel("EXR 母版精度", { exact: true });
+  await depth.selectOption("16");
+  await mode.selectOption("video-only");
+  await expect(depth).toHaveCount(0);
+  await expect(page.getByLabel("视频输出", { exact: true })).toHaveValue(
+    "srgb",
+  );
+  await expect(page.locator(".motion-storage-estimate")).toContainText(
+    "CPU 参考路径",
+  );
+  await mode.selectOption("master");
+  await expect(depth).toHaveValue("16");
 });

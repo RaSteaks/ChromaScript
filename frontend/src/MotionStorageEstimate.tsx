@@ -110,7 +110,8 @@ export function MotionStorageEstimate({
   );
   const selectedSample = sample?.key === sampleKey ? sample.value : undefined;
   const canSample =
-    spec?.engine === "three-float-v1" &&
+    spec &&
+    spec.engine !== "remotion-sdr-v1" &&
     (output.master_bit_depth !== null || output.video.startsWith("prores-"));
 
   useEffect(() => {
@@ -409,7 +410,8 @@ export function MotionStorageEstimate({
       )}
       <p className="panel-description">
         {videoOnly
-          ? output.video_processing !== "auto"
+          ? spec?.engine !== "three-float-v1" ||
+            output.video_processing !== "auto"
             ? "仅视频不生成 EXR，CPU 参考路径每路最多保留一帧临时浮点数据。不加百分比余量；估算不是文件大小上限。"
             : "仅视频不生成 EXR；GPU 视频像素通过内存和管道传输，不写逐帧临时文件。不加百分比余量；估算不是文件大小上限。"
           : "按当前草稿估算全新任务，不加百分比余量；采样使用实际文件平均大小。超采样增加临时数据，不改变最终尺寸。"}

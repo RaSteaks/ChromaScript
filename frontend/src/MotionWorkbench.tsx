@@ -177,7 +177,7 @@ function validate(draft: Draft | null): {
       error: "代码不能为空，最多支持 200000 字符。",
       field: "code",
     };
-  const fileError = sourceFilesError(draft.code, draft.files);
+  const fileError = sourceFilesError(draft.engine, draft.code, draft.files);
   if (fileError) return { spec: null, error: fileError, field: "code" };
   return {
     spec: {
@@ -631,10 +631,11 @@ export const MotionWorkbench = memo(function MotionWorkbench({
           !changedEngine &&
           reply.videos.some((v) => v.value === old.video) &&
           (reply.render_workers || [1]).includes(old.render_workers ?? 1) &&
-          (engine === "three-float-v1"
-            ? old.master_bit_depth !== null ||
-              (reply.video_only === true && old.video !== "none")
-            : old.master_bit_depth === null)
+          (reply.temporal_samples ?? [1]).includes(old.temporal_samples ?? 1) &&
+          (old.master_bit_depth === null
+            ? (reply.video_only === true || engine === "remotion-sdr-v1") &&
+              old.video !== "none"
+            : reply.master_bit_depths.includes(old.master_bit_depth))
             ? {
                 ...old,
                 render_workers:
@@ -1042,7 +1043,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                       (draft.engine === "remotion-sdr-v1"
                         ? "Animation.tsx · SDR"
                         : draft.engine === "python-float-v1"
-                          ? "animation.py · numpy 浮点"
+                          ? "Animation.py · numpy 浮点"
                           : "Animation.ts · HDR 浮点")}
                   </span>
                 </div>
@@ -1420,7 +1421,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                           </select>
                         </Field>
                       )}
-                    {draft.engine === "three-float-v1" && (
+                    {draft.engine !== "remotion-sdr-v1" && (
                       <Field
                         label="导出模式"
                         id="motion-delivery-mode"
@@ -1472,7 +1473,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                         </select>
                       </Field>
                     )}
-                    {draft.engine === "three-float-v1" &&
+                    {draft.engine !== "remotion-sdr-v1" &&
                       output.master_bit_depth !== null && (
                         <Field label="EXR 母版精度" id="motion-master-depth">
                           <select
@@ -1715,7 +1716,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                     onPickingChange={setDirectoryPicking}
                     variant="animation"
                     videoOnly={
-                      draft.engine === "three-float-v1" &&
+                      draft.engine !== "remotion-sdr-v1" &&
                       output.master_bit_depth === null
                     }
                     options={destinationOptions}
@@ -1749,6 +1750,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
                 key={saved?.record.id}
                 spec={valid.spec}
                 output={output}
+                temporalSamples={outputOptions?.temporal_samples ?? [1]}
                 active={active && step === "delivery" && !composing}
                 onChange={setOutput}
                 onReady={setTimePlanReady}

@@ -1,7 +1,11 @@
 import { expect, test, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 
-async function setup(page: Page, blind = true, picture = false) {
+async function setup(
+  page: Page,
+  blind = true,
+  picture?: "remotion-sdr-v1" | "python-float-v1",
+) {
   const session = await (await page.request.get("/api/session")).json();
   async function call(name: string, data: unknown) {
     const reply = await page.request.post(`/api/operations/${name}`, {
@@ -38,14 +42,17 @@ async function setup(page: Page, blind = true, picture = false) {
     ? await call("create_motion_scene", {
         project_id: project.id,
         spec: {
-          engine: "remotion-sdr-v1",
+          engine: picture,
           name: "配画面试听",
           width: 480,
           height: 270,
           frames: 180,
           fps: { numerator: 30, denominator: 1 },
           // A frame-dependent picture proves the external clock actually advances rendering.
-          code: 'import {useCurrentFrame} from "remotion"; export default function Scene(){ const f=useCurrentFrame(); return <div style={{background:"#20282e",color:"#e3e6eb",width:"100%",height:"100%",display:"flex",flexDirection:"column",justifyContent:"center",padding:36,boxSizing:"border-box",fontFamily:"sans-serif"}}><div style={{fontSize:12,color:"#88bbc8"}}>第 4 章 · 配乐方向</div><div style={{fontSize:28,marginTop:12}}>留出阅读的空间</div><div style={{height:3,width:160+Math.sin(f/18)*40,background:"#88bbc8",marginTop:24}} /></div>; }',
+          code:
+            picture === "python-float-v1"
+              ? "import numpy as np\ndef render(t, frame, width, height):\n    return np.full((height, width, 3), frame / 100, dtype=np.float32)"
+              : 'import {useCurrentFrame} from "remotion"; export default function Scene(){ const f=useCurrentFrame(); return <div style={{background:"#20282e",color:"#e3e6eb",width:"100%",height:"100%",display:"flex",flexDirection:"column",justifyContent:"center",padding:36,boxSizing:"border-box",fontFamily:"sans-serif"}}><div style={{fontSize:12,color:"#88bbc8"}}>第 4 章 · 配乐方向</div><div style={{fontSize:28,marginTop:12}}>留出阅读的空间</div><div style={{height:3,width:160+Math.sin(f/18)*40,background:"#88bbc8",marginTop:24}} /></div>; }',
         },
       })
     : null;
@@ -187,6 +194,18 @@ test("audition feedback conflict, drafts, direction and explicit timeline applic
   });
 });
 
+test("Python audition previews follow the saved range and seek to its last frame", async ({
+  page,
+}) => {
+  await setup(page, true, "python-float-v1");
+  const image = page.locator(".audition-picture-frame img");
+  await expect(image).toHaveAttribute("alt", /第 30 帧/);
+  const initial = await image.getAttribute("src");
+  await page.getByLabel("试听位置（秒）", { exact: true }).press("End");
+  await expect(image).toHaveAttribute("alt", /第 119 帧/);
+  expect(await image.getAttribute("src")).not.toBe(initial);
+});
+
 test("audition device clock survives candidate switches, keyboard and stage changes", async ({
   page,
 }, info) => {
@@ -202,7 +221,7 @@ test("audition device clock survives candidate switches, keyboard and stage chan
       return original.apply(this, args);
     };
   });
-  const { call, project } = await setup(page, true, true);
+  const { call, project } = await setup(page, true, "remotion-sdr-v1");
   const a = page.getByRole("button", { name: /^1 · A/ });
   const b = page.getByRole("button", { name: /^2 · B/ });
   await expect(a).toBeEnabled();

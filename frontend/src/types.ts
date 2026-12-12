@@ -329,6 +329,7 @@ export type MotionDeliveryOptions = {
   video_only?: boolean;
   master_archive?: "zip-stream" | null;
   render_scales?: (1 | 2 | 4)[];
+  temporal_samples?: NonNullable<MotionOutput["temporal_samples"]>[];
   render_workers?: (1 | 2 | 4)[];
   video_processing?: ("auto" | "reference")[];
   video_encoders?: ("auto" | "software" | "hardware")[];

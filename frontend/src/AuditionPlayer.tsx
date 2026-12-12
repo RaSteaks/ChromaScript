@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play, Volume2 } from "lucide-react";
 import { artifactUrl, call } from "./api";
-import { Button, Notice } from "./components";
+import { Button, frameAspectStyle, Notice } from "./components";
 import { MotionPreview } from "./MotionPreview";
+import { PythonPreview } from "./PythonPreview";
 import { useLivePreview } from "./livePreview";
 import type { MotionSpec, Scene } from "./types";
 import type { Audition } from "./auditions";
@@ -570,6 +571,7 @@ function AuditionPicture({
     playing,
   );
   if (!ctx) return null;
+  const motion = picture && "engine" in picture.scene ? picture.scene : null;
   return (
     <div className="audition-picture-frame">
       {!picture && !error && (
@@ -577,9 +579,22 @@ function AuditionPicture({
           正在读取固定版本画面…
         </p>
       )}
-      {picture && ctx.work_kind === "motion" && (
+      {/* Python pictures follow the same frozen revision and audio clock.
+          They use the daemon's frame renderer instead of the browser compiler. */}
+      {motion?.engine === "python-float-v1" && (
+        <div className="python-frame" style={frameAspectStyle(motion)}>
+          <PythonPreview
+            moving={playing}
+            spec={motion}
+            frame={frame}
+            active={active}
+            label="固定版本画面试听"
+          />
+        </div>
+      )}
+      {motion && motion.engine !== "python-float-v1" && (
         <MotionPreview
-          spec={picture.scene as MotionSpec}
+          spec={motion}
           sceneId={ctx.scene_id}
           projectId={round.project_id}
           active={active}

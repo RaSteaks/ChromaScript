@@ -2532,6 +2532,10 @@ input[type="search"]::-webkit-search-cancel-button {
   font-weight: 400;
   color: var(--color-muted);
 }
+/* The raised round button needs the same contrast for its status and title. */
+.audition-round .audition-status {
+  color: inherit;
+}
 .audition-status::before {
   content: "";
   width: 6px;

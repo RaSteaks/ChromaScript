@@ -26,12 +26,14 @@ type ReviewReply = {
 export function MotionOutputReview({
   spec,
   output,
+  temporalSamples,
   active,
   onChange,
   onReady,
 }: {
   spec: MotionSpec | null;
   output: MotionOutput;
+  temporalSamples: NonNullable<MotionOutput["temporal_samples"]>[];
   active: boolean;
   onChange: (output: MotionOutput) => void;
   onReady: (ready: boolean) => void;
@@ -282,11 +284,16 @@ export function MotionOutputReview({
             <Field
               label="时间采样"
               id="motion-temporal-samples"
-              hint="多重采样减轻快速运动的顿挫，增加渲染时间；源码须支持小数帧与绝对时间求值。"
+              hint={
+                temporalSamples.length === 1
+                  ? "每帧采样一次，转换帧率时使用前一个源帧。"
+                  : "多重采样减轻快速运动的顿挫，增加渲染时间；源码须支持小数帧与绝对时间求值。"
+              }
             >
               <select
                 id="motion-temporal-samples"
                 value={output.temporal_samples ?? 1}
+                disabled={temporalSamples.length === 1}
                 onChange={(event) => {
                   onReady(false);
                   onChange({
@@ -296,10 +303,11 @@ export function MotionOutputReview({
                   });
                 }}
               >
-                <option value={1}>快速抽帧</option>
-                <option value={4}>时间多重采样 · 4 次</option>
-                <option value={8}>时间多重采样 · 8 次</option>
-                <option value={16}>时间多重采样 · 16 次</option>
+                {temporalSamples.map((count) => (
+                  <option key={count} value={count}>
+                    {count === 1 ? "快速抽帧" : `时间多重采样 · ${count} 次`}
+                  </option>
+                ))}
               </select>
             </Field>
             <Field

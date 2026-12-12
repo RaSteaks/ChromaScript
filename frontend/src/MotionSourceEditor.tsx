@@ -3,6 +3,7 @@ import { Button, Field, Modal } from "./components";
 import type { MotionSpec } from "./types";
 
 export function sourceFilesError(
+  engine: MotionSpec["engine"],
   code: string,
   files: Record<string, string>,
 ): string {
@@ -12,15 +13,25 @@ export function sourceFilesError(
       2000000
   )
     return "最多支持 128 个分章文件，全部源码合计最多 2000000 字符。";
-  const names = new Set(["animation.ts", "animation.tsx"]);
+  // Python imports require identifier segments. Keep these paths aligned
+  // with motion_sources.validate_sources for both loaded and new chapters.
+  const python = engine === "python-float-v1";
+  const pathPattern = python
+    ? /^(?:[A-Za-z_][A-Za-z_0-9]*\/)*[A-Za-z_][A-Za-z_0-9]*\.py$/
+    : /^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:ts|tsx|js|jsx)$/;
+  const names = new Set(
+    python ? ["animation.py"] : ["animation.ts", "animation.tsx"],
+  );
   const directories = new Map<string, string>();
   for (const [name, source] of Object.entries(files)) {
     if (
       name.length > 180 ||
-      !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:ts|tsx|js|jsx)$/.test(name) ||
+      !pathPattern.test(name) ||
       names.has(name.toLowerCase())
     )
-      return `分章路径无效、重复或与入口冲突：${name}。使用英文字母、数字、下划线或连字符命名。`;
+      return python
+        ? `分章路径无效、重复或与入口冲突：${name}。使用 .py 扩展名，各级名称仅含英文字母、数字和下划线，不能以数字开头。`
+        : `分章路径无效、重复或与入口冲突：${name}。使用英文字母、数字、下划线或连字符命名。`;
     names.add(name.toLowerCase());
     // Match backend/compiler checks before a case-insensitive export can merge directories.
     const parts = name.split("/");
@@ -59,7 +70,7 @@ export function MotionSourceFiles({
     engine === "remotion-sdr-v1"
       ? "Animation.tsx"
       : engine === "python-float-v1"
-        ? "animation.py"
+        ? "Animation.py"
         : "Animation.ts";
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
@@ -119,12 +130,14 @@ export function MotionSourceFiles({
             if (disabled) return;
             const path = name.trim();
             const source =
-              "// 在入口导入此模块；使用帧号或时间计算状态，避免累积帧间变化。\nexport {};\n";
+              engine === "python-float-v1"
+                ? "# 在 Animation.py 中导入此模块，使用帧号或时间计算状态。\n"
+                : "// 在入口导入此模块；使用帧号或时间计算状态，避免累积帧间变化。\nexport {};\n";
             const invalid = Object.keys(files).some(
               (item) => item.toLowerCase() === path.toLowerCase(),
             )
               ? "已有同名分章文件，请使用其他名称。"
-              : sourceFilesError(code, { ...files, [path]: source });
+              : sourceFilesError(engine, code, { ...files, [path]: source });
             if (invalid) {
               setError(invalid);
               document.getElementById("motion-file-name")?.focus();
@@ -141,7 +154,9 @@ export function MotionSourceFiles({
             invalid={!!error}
             hint={
               error ||
-              "例如 chapters/intro.ts 或 chapters/ending.tsx；支持 ts、tsx、js、jsx。"
+              (engine === "python-float-v1"
+                ? "例如 chapters/intro.py，模块名不能以数字开头。"
+                : "例如 chapters/intro.ts 或 chapters/ending.tsx；支持 ts、tsx、js、jsx。")
             }
           >
             <input
