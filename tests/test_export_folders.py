@@ -1,14 +1,17 @@
 """Native folder actions preserve cancellation, concurrency and literal paths."""
 
+import asyncio
 import json
 import subprocess
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from mcp import Client
 
-from chromascript import desktop, runtime
+from chromascript import desktop, mcp_server, runtime
 from chromascript.errors import ChromaError
 from chromascript.operations import REGISTRY, execute
 from chromascript.service import Service
@@ -133,3 +136,17 @@ def test_model_and_cli_proxy_allow_user_paced_folder_selection(tmp_path, monkeyp
     runtime.call(tmp_path, "chromascript.choose_export_directory", {})
     runtime.call(tmp_path, "list_projects", {})
     assert seen == [330, 60]
+
+    async def capture_dialog(client, root, name, args, *, timeout, autostart):
+        assert name == "choose_export_directory"
+        seen.append(httpx.Timeout(timeout).read)
+        return httpx.Response(200, json={"cancelled": True, "directory": None})
+
+    async def select_in_mcp():
+        async with Client(mcp_server.create_mcp(tmp_path)) as client:
+            reply = await client.call_tool("chromascript.choose_export_directory", {"request": {}})
+            assert not reply.is_error and reply.structured_content["cancelled"]
+
+    monkeypatch.setattr(mcp_server, "_post_operation", capture_dialog)
+    asyncio.run(select_in_mcp())
+    assert seen == [330, 60, 330]

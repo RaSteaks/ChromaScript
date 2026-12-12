@@ -103,6 +103,23 @@ def ensure_daemon(root: Path) -> dict[str, Any]:
     raise ChromaError("daemon_start", "Daemon did not become ready; inspect workspace/daemon.log")
 
 
+def operation_timeout(operation: str) -> float | httpx.Timeout:
+    """Keep CLI and MCP deadlines aligned with operations owned by the daemon."""
+    if operation == "choose_export_directory":
+        # The native panel allows five minutes. Include time to return its result.
+        return 330
+    if operation in {
+        "wait_for_clip_feedback", "render_motion_output_preview", "render_motion_frame",
+        "render_work_thumbnails", "export_artifact", "export_project_folder",
+        "migrate_workspace_storage", "create_audition", "create_audio", "import_audio",
+        "create_music", "inspect_soundfont", "review_audio", "generate_speech",
+        "generate_music", "analyze_media",
+    }:
+        # Preserve a bounded connection timeout while the service manages long reads.
+        return httpx.Timeout(60, read=None)
+    return 60
+
+
 def call(
     root: Path, name: str, arguments: dict[str, Any], autostart: bool = True
 ) -> dict[str, Any]:
@@ -121,13 +138,7 @@ def call(
             json=arguments,
             headers={"Authorization": "Bearer " + server["token"]},
             trust_env=False,
-            # Native dialogs are user-paced. Exports and model calls enforce their
-            # own timeouts and may legitimately outlast a normal operation read.
-            timeout=(
-                httpx.Timeout(60, read=None)
-                if operation in {"render_motion_output_preview", "render_motion_frame", "render_work_thumbnails", "export_artifact", "export_project_folder", "migrate_workspace_storage", "create_audition", "create_audio", "import_audio", "create_music", "inspect_soundfont", "review_audio", "generate_speech", "generate_music", "analyze_media"}
-                else 330 if operation == "choose_export_directory" else 60
-            ),
+            timeout=operation_timeout(operation),
         )
 
     try:

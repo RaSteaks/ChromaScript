@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 from .documentation import DOCUMENTS
 from .errors import ChromaError
 from .operations import REGISTRY, catalogue
-from .runtime import endpoint, ensure_daemon, verify_health
+from .runtime import endpoint, ensure_daemon, operation_timeout, verify_health
 
 
 def _channel_message(item: dict[str, Any]) -> dict[str, Any]:
@@ -84,7 +84,7 @@ async def _push_feedback(root: Path, connection: Connection, *, autostart: bool)
         async def call(name: str, args: dict[str, Any]) -> dict[str, Any]:
             response = await _post_operation(
                 client, root, name, args, autostart=autostart,
-                timeout=httpx.Timeout(60, read=None) if name == "wait_for_clip_feedback" else 60,
+                timeout=operation_timeout(name),
             )
             response.raise_for_status()
             return response.json()
@@ -172,15 +172,12 @@ def create_mcp(root: Path, *, claude_channel: bool = False, autostart: bool = Fa
 
     def register(name: str, model: type[BaseModel], description: str) -> None:
         async def invoke(request):
-            # Output frame reviews, audition preparation, generation and exports must not time out while their exclusive
-            # destination is still being written by the shared service.
-            timeout = httpx.Timeout(60, read=None) if name in {"wait_for_clip_feedback", "render_motion_output_preview", "render_motion_frame", "render_work_thumbnails", "export_artifact", "export_project_folder", "migrate_workspace_storage", "create_audition", "create_audio", "import_audio", "create_music", "inspect_soundfont", "review_audio", "generate_speech", "generate_music", "analyze_media"} else httpx.Timeout(60)
             async with httpx.AsyncClient(trust_env=False) as client:
                 response = await _post_operation(
                     client, root, name,
                     # Keep nested explicit-field intent identical to direct HTTP.
                     request.model_dump(mode="json", exclude_unset=True),
-                    autostart=autostart, timeout=timeout,
+                    autostart=autostart, timeout=operation_timeout(name),
                 )
             data = response.json()
             images = data.pop("images", [])
