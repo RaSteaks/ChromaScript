@@ -25,11 +25,11 @@ class PreparedFrame:
 
 
 def prepare_float_frame(
-    index: int, raw: Path, spec: MotionSpec | MotionRenderSettings, output: MotionOutput,
+    index: int, raw: Path | memoryview, spec: MotionSpec | MotionRenderSettings, output: MotionOutput,
     config_hash: str, master: Path | None = None,
 ) -> PreparedFrame:
     start = monotonic()
-    pixels = decode_float_frame(raw.read_bytes(), spec.width, spec.height,
+    pixels = decode_float_frame(raw.read_bytes() if isinstance(raw, Path) else raw, spec.width, spec.height,
                                 output.render_scale, spec.source_color_space if isinstance(spec, MotionSpec) else "ACEScg")
     seconds = {"float_decode": monotonic() - start}
     if master is None:

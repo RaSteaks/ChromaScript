@@ -12,7 +12,6 @@ import {
   clipEnd,
   workKey,
   type SequenceSpec,
-  type VideoClip,
   type WorkSummary,
 } from "./sequence";
 import type { MotionSpec, Scene } from "./types";
@@ -32,6 +31,7 @@ export function SequenceViewer({
   works,
   playhead,
   playing,
+  scrubbing,
   active,
 
   onSeen,
@@ -44,23 +44,23 @@ export function SequenceViewer({
   works: Record<string, WorkSummary>;
   playhead: number;
   playing: boolean;
+  scrubbing: boolean;
   active: boolean;
   onSeen: (key: string, revision: string) => void;
 }) {
   const hit = clipAt(sequence, playhead);
-  // Preload the next clip on the same track so cuts do not wait for a compile.
-  const upcoming = useMemo(() => {
-    if (!hit) return null;
-    const clips = sequence.tracks[hit.track].clips;
-    return clips.find((c) => c.start_frame >= clipEnd(hit.clip)) ?? null;
-  }, [hit, sequence]);
+  // Pin source selection to cuts. Advancing one frame need not prefetch
+  // or walk the clip list again while the same clip stays visible.
+  const currentClip = hit?.clip;
+  const trackIndex = hit?.track;
   const mounted = useMemo(() => {
-    const keys: VideoClip[] = [];
-    if (hit) keys.push(hit.clip);
-    if (upcoming && workKey(upcoming.work) !== (hit && workKey(hit.clip.work)))
-      keys.push(upcoming);
-    return keys;
-  }, [hit, upcoming]);
+    if (!currentClip || trackIndex === undefined) return [];
+    const clips = sequence.tracks[trackIndex].clips;
+    const upcoming = clips.find((c) => c.start_frame >= clipEnd(currentClip));
+    return upcoming && workKey(upcoming.work) !== workKey(currentClip.work)
+      ? [currentClip, upcoming]
+      : [currentClip];
+  }, [currentClip, trackIndex, sequence]);
 
   const [cache, setCache] = useState<Record<string, Loaded>>({});
   // Match the frozen compositor: every instance of a work uses the sequence
@@ -94,6 +94,7 @@ export function SequenceViewer({
   const loading = useRef(new Set<string>());
   useEffect(() => {
     for (const clip of mounted) {
+      if (scrubbing && clip !== currentClip) continue;
       const key = workKey(clip.work);
       const summary = works[key];
       if (!summary || summary.missing) continue;
@@ -123,15 +124,15 @@ export function SequenceViewer({
         )
         .finally(() => loading.current.delete(key));
     }
-  }, [mounted, works, cache, retry]);
+  }, [mounted, works, cache, retry, scrubbing, currentClip]);
 
   const key = hit ? workKey(hit.clip.work) : "";
   const summary = hit ? works[key] : undefined;
   const loaded = hit ? cache[key] : undefined;
   // The daemon bounds the proxy raster while retaining the logical shader canvas.
   const live = useLivePreview(
-    hit && hit.clip.work.kind === "scene" ? hit.clip.work.id : "",
-    hit && hit.clip.work.kind === "scene" && loaded
+    hit && loaded ? `${projectId}/${hit.clip.id}/${loaded.revision}` : "",
+    hit && hit.clip.work.kind === "scene" && loaded && !summary?.missing
       ? {
           spec: loaded.spec as Scene,
           sequence_canvas: true,
@@ -143,6 +144,7 @@ export function SequenceViewer({
       : null,
     active && !!hit,
     playing,
+    scrubbing,
   );
   // Only a presented picture acknowledges a revision. A prefetched neighbour
   // or the retained previous picture while its replacement compiles cannot.
@@ -150,23 +152,6 @@ export function SequenceViewer({
     if (active && loaded?.revision && loaded.revision === summary?.revision_id)
       onSeen(key, loaded.revision);
   }, [active, key, loaded?.revision, summary?.revision_id, onSeen]);
-  useEffect(() => {
-    if (
-      hit?.clip.work.kind === "scene" &&
-      live.reply &&
-      !live.stale &&
-      !live.loading &&
-      !live.error
-    )
-      acknowledge();
-  }, [
-    hit?.clip.work.kind,
-    live.reply,
-    live.stale,
-    live.loading,
-    live.error,
-    acknowledge,
-  ]);
   const covered = hit
     ? sequence.tracks
         .slice(0, hit.track)
@@ -193,13 +178,17 @@ export function SequenceViewer({
         {mounted.map((clip) => {
           const k = workKey(clip.work);
           const spec = motionSpecs.get(k);
-          if (!spec) return null;
+          if (!spec || works[k]?.missing) return null;
           const visible = hit?.clip.id === clip.id;
-          const sourceFrame = visible ? hit.sourceFrame : clip.source_start_frame;
+          const sourceFrame = visible
+            ? hit.sourceFrame
+            : clip.source_start_frame;
           return (
             <div key={k} className="viewer-layer" hidden={!visible}>
               {spec.engine === "python-float-v1" ? (
                 <PythonPreview
+                  revision={cache[k].revision}
+                  moving={playing || scrubbing}
                   onPresented={visible ? acknowledge : undefined}
                   spec={spec}
                   frame={sourceFrame}
@@ -207,6 +196,7 @@ export function SequenceViewer({
                 />
               ) : (
                 <MotionPreview
+                  moving={playing || scrubbing}
                   onPresented={visible ? acknowledge : undefined}
                   spec={spec}
                   sceneId={clip.work.id}
@@ -220,11 +210,14 @@ export function SequenceViewer({
             </div>
           );
         })}
-        {hit?.clip.work.kind === "scene" && live.reply?.images[0] && (
+        {hit?.clip.work.kind === "scene" && !summary?.missing && live.reply && (
           <img
             className="viewer-image"
-            alt={`${summary?.name ?? "WGSL"} 第 ${hit.sourceFrame} 帧`}
-            src={`data:image/png;base64,${live.reply.images[0].data}`}
+            alt={`${summary?.name ?? "WGSL"} 第 ${live.reply.frame} 帧`}
+            src={live.reply.src}
+            onLoad={() => {
+              if (!live.stale && !live.error) acknowledge();
+            }}
           />
         )}
         {hit && !loaded && !errors[key] && !summary?.missing && (

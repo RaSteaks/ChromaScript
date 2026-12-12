@@ -256,6 +256,7 @@ struct Worker {
     current: Option<Endpoint>,
     recovery: Recovery,
     tracker: Tracker,
+    feed: Option<jobs::Feed>,
     next_health: Instant,
     next_jobs: Instant,
     editor_deadline: Option<Instant>,
@@ -371,6 +372,7 @@ impl Worker {
         // A loaded editor renews its cookie in place, keeping its unsaved document alive.
         self.next_health = Instant::now() + Duration::from_secs(2);
         self.next_jobs = Instant::now();
+        self.feed = None;
         if shell.page_loaded.load(Ordering::Acquire) {
             self.ready(&endpoint, true);
         } else {
@@ -535,12 +537,43 @@ impl Worker {
             }
         }
         if self.editor_deadline.is_none() && now >= self.next_jobs {
-            self.next_jobs = now + Duration::from_secs(5);
-            if let Ok(jobs) = jobs::list(&ep, &self.client) {
-                if jobs::any_active(&jobs) {
-                    self.next_jobs = now + Duration::from_secs(1);
+            let ids = if ep.job_summaries {
+                let feed = self
+                    .feed
+                    .get_or_insert_with(|| jobs::Feed::subscribe(ep.clone()));
+                match feed.changes() {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(ids)) => ids,
+                    Err(_) => {
+                        self.feed = None;
+                        self.next_jobs = now + Duration::from_secs(2);
+                        return Ok(());
+                    }
                 }
-                self.tracker.update(&self.app, &jobs);
+            } else {
+                // Older protocol-1 daemons have no compact status query.
+                Vec::new()
+            };
+            match jobs::list(&ep, &self.client, false, &ids) {
+                Ok(jobs) => {
+                    self.tracker.update(&self.app, &jobs, ids.is_empty());
+                    if ep.job_summaries {
+                        jobs::notify_editor(&self.app, &jobs, ids.is_empty());
+                    }
+                    self.next_jobs = now
+                        + if ep.job_summaries {
+                            Duration::from_millis(300)
+                        } else if jobs::any_active(&jobs) {
+                            Duration::from_secs(1)
+                        } else {
+                            Duration::from_secs(5)
+                        };
+                }
+                Err(_) => {
+                    // Re-subscription requests reconciliation even if no further jobs change.
+                    self.feed = None;
+                    self.next_jobs = now + Duration::from_secs(2);
+                }
             }
         }
         Ok(())
@@ -564,7 +597,7 @@ impl Worker {
             return Ok(false);
         }
         let items = match &self.current {
-            Some(ep) => match jobs::list(ep, &self.client) {
+            Some(ep) => match jobs::list(ep, &self.client, true, &[]) {
                 Ok(items) => items,
                 Err(_) => {
                     // If the daemon cannot report its queue, preserve it instead of guessing it is idle.
@@ -593,6 +626,11 @@ impl Worker {
                             "cancel_job",
                             json!({"job_id":job.id}),
                         )?;
+                    }
+                    // A CLI/MCP client can submit or resume work during the
+                    // confirmation dialog. Do not stop or silently cancel it.
+                    if jobs::any_active(&jobs::list(ep, &self.client, true, &[])?) {
+                        return Err("仍有排队或运行中的任务，已保留服务。请检查队列后重试。".into());
                     }
                 }
             }
@@ -780,6 +818,7 @@ pub fn supervise(app: AppHandle, rx: mpsc::Receiver<Action>) {
         current: None,
         recovery: Recovery::default(),
         tracker: Tracker::default(),
+        feed: None,
         next_health: Instant::now(),
         next_jobs: Instant::now(),
         editor_deadline: None,

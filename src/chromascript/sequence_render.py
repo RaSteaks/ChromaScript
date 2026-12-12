@@ -343,7 +343,7 @@ def _sdr_frames(
 
 def iter_sequence_frames(
     snapshot: dict[str, Any], work: Path, indices: list[int], expected: dict[str, Any] | None
-) -> Generator[tuple[int, Path], None, None]:
+) -> Generator[tuple[int, memoryview], None, None]:
     from .motion_worker import atomic_json
 
     timeline = SequenceTimeline.model_validate(snapshot["sequence"])
@@ -438,15 +438,13 @@ def iter_sequence_frames(
             for t in timeline.tracks
             if t.enabled
         ]
-        raw = work / "composite.f32"
-        stack.callback(raw.unlink, missing_ok=True)
         for index in indices:
             composite = np.zeros((settings.height, settings.width, 4), dtype=np.float32)
             for producer in tracks:
                 layer = next(producer)
                 if layer is None:
                     continue
-                # Accumulate in transport row order so the final raw write is contiguous.
+                # Accumulate in transport row order, keeping associated AP1 until decode.
                 layer = layer[::-1]
                 alpha = layer[..., 3:4]
                 composite *= 1 - alpha
@@ -454,7 +452,8 @@ def iter_sequence_frames(
                 composite[..., 3:4] += alpha
             # Already associated in AP1. The shared transport decoder flips rows
             # and unassociates exactly once before writing straight-alpha masters.
-            composite.astype("<f4", copy=False).tofile(raw)
-            yield index, raw
+            # The compositor and consumer share one process. A contiguous view
+            # keeps this frame alive without a full-size file round trip.
+            yield index, memoryview(composite.astype("<f4", copy=False)).cast("B")
         for producer in tracks:
             next(producer, None)  # ACK the final browser frame and check producer exit.

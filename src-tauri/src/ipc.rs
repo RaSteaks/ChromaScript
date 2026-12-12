@@ -34,8 +34,15 @@ pub fn window_state(window: &WebviewWindow) -> Value {
 
 #[tauri::command]
 pub fn desktop_info(app: AppHandle, window: WebviewWindow, state: State<Shell>) -> Value {
+    let feed = state
+        .endpoint
+        .read()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|ep| ep.job_summaries);
     let s = state.status.read().unwrap();
     json!({"version":app.package_info().version.to_string(),"platform":"macos","arch":std::env::consts::ARCH,
+        "nativeJobEvents":feed,
         "port":s.port,"workspace":s.workspace,"dev":cfg!(debug_assertions),"window":window_state(&window)})
 }
 #[tauri::command]

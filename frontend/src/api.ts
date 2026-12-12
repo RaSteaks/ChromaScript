@@ -1,6 +1,8 @@
 import { isDesktop, relaunchSession } from "./desktop";
+import type { Operation } from "./types";
 /** Shared transport: tokens are in memory; mutations are never silently retried. */
 let token = "";
+let adaptivePreview = false;
 /** Keep conflict codes available to editors while preserving existing Error messages. */
 export class ApiError extends Error {
   constructor(
@@ -26,7 +28,9 @@ export async function connect(
   }
   if (!response.ok) throw new Error("本地服务未连接，请启动服务后重试。");
   const session = await response.json();
+  signal?.throwIfAborted();
   token = session.token;
+  adaptivePreview = session.adaptive_preview === true;
   return session;
 }
 function checkSession(status: number, code?: string) {
@@ -38,21 +42,25 @@ function checkSession(status: number, code?: string) {
       console.warn("会话恢复失败", cause),
     );
   throw new ApiError(
-    isDesktop() ? "与本地服务的会话已失效，正在恢复连接。请重试刚才的操作。" : "与本地服务的会话已失效，请从 ChromaScript App 打开。",
+    isDesktop()
+      ? "与本地服务的会话已失效，正在恢复连接。请重试刚才的操作。"
+      : "与本地服务的会话已失效，请从 ChromaScript App 打开。",
     code,
   );
 }
-export async function call<T>(
+async function sendOperation(
   operation: string,
-  args: unknown = {},
+  args: unknown,
   signal?: AbortSignal,
-): Promise<T> {
-  if (!token) await connect();
+  accept = "application/json",
+): Promise<Response> {
+  if (!token) await connect(signal);
   const response = await fetch(
     "/api/operations/" + operation.replace("chromascript.", ""),
     {
       method: "POST",
       headers: {
+        Accept: accept,
         "Content-Type": "application/json",
         Authorization: "Bearer " + token,
       },
@@ -60,8 +68,8 @@ export async function call<T>(
       signal,
     },
   );
-  const data = await response.json();
   if (!response.ok) {
+    const data = await response.json();
     checkSession(response.status, data.error?.code);
     // A previous daemon lets StaticFiles answer unknown POST routes with 405;
     // newer routers may use 404. Neither means the user's project data is empty.
@@ -75,7 +83,56 @@ export async function call<T>(
       unavailable ? "operation_unavailable" : data.error?.code,
     );
   }
-  return data as T;
+  return response;
+}
+
+export async function call<T>(
+  operation: string,
+  args: unknown = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await sendOperation(operation, args, signal);
+  return response.json();
+}
+
+export async function operationCatalogue(
+  signal: AbortSignal,
+): Promise<Operation[]> {
+  const response = await fetch("/api/operations", { signal });
+  if (!response.ok) throw new Error("无法读取本地服务的操作目录。");
+  return (await response.json()).operations;
+}
+
+export type PreviewQuality = "standard" | "reduced" | "draft";
+export async function previewResponse(
+  request: object,
+  quality: PreviewQuality,
+  binary: boolean,
+  signal: AbortSignal,
+) {
+  // Older workspace daemons reject unknown fields. Their JSON representation
+  // remains available for single-frame authoring and non-desktop clients.
+  return sendOperation(
+    "render_live_preview",
+    {
+      request:
+        adaptivePreview && quality !== "standard"
+          ? { ...request, quality }
+          : request,
+    },
+    signal,
+    binary && adaptivePreview ? "image/png" : "application/json",
+  );
+}
+
+export function reportPreviewPressure(busy: boolean) {
+  if (!token || !adaptivePreview) return;
+  // Hints expire at the daemon. They never block rendering or retry a write.
+  void call(
+    "report_preview_activity",
+    { busy },
+    AbortSignal.timeout(900),
+  ).catch((error: unknown) => console.debug("预览调度提示未送达", error));
 }
 export function artifactUrl(id: string, download = false): string {
   return "/api/artifacts/" + id + (download ? "?download=1" : "");

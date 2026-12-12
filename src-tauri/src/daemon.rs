@@ -32,6 +32,10 @@ struct ServerFile {
     workspace: PathBuf,
     pid: u32,
     token: String,
+    #[serde(default)]
+    job_summaries: bool,
+    #[serde(default)]
+    job_cursor: bool,
 }
 
 #[derive(Clone)]
@@ -40,6 +44,8 @@ pub struct Endpoint {
     pub workspace: PathBuf,
     pub pid: u32,
     token: String,
+    pub job_summaries: bool,
+    pub job_cursor: bool,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +86,8 @@ impl Endpoint {
             workspace: root,
             pid: raw.pid,
             token: raw.token,
+            job_summaries: raw.job_summaries,
+            job_cursor: raw.job_cursor,
         })
     }
 
@@ -152,6 +160,22 @@ impl Endpoint {
         Ok(format!("/launch?code={}", data.code))
     }
 
+    pub fn job_events(&self) -> Result<ureq::Body, ureq::Error> {
+        // The stream idles between 15-second heartbeats. A total request
+        // deadline here would force a full history reconciliation each time.
+        let response = client()
+            .get(format!("{}/api/job-events", self.url()))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .timeout_global(None)
+            .timeout_connect(Some(Duration::from_secs(2)))
+            .timeout_recv_response(Some(Duration::from_secs(5)))
+            .timeout_per_read(Some(Duration::from_secs(35)))
+            .build()
+            .call()?;
+        Ok(response.into_body())
+    }
+
     pub fn operation<T: DeserializeOwned>(
         &self,
         client: &ureq::Agent,
@@ -215,6 +239,8 @@ mod tests {
             workspace: root.clone(),
             pid: 100,
             token: "test".into(),
+            job_summaries: false,
+            job_cursor: false,
         };
         for (workspace, pid, protocol, decision) in [
             (&root, Some(100), 1, Match::Ready),
@@ -246,6 +272,8 @@ mod tests {
                 workspace,
                 pid: 100,
                 token: "unit-token".into(),
+                job_summaries: false,
+                job_cursor: false,
             }
             .launch_path(&client())
         })

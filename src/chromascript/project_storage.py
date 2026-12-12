@@ -12,14 +12,12 @@ import sqlite3
 import sys
 from contextlib import closing, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Literal
+from typing import Any, Callable, Iterator, Literal
 from uuid import uuid4
 
 from .errors import ChromaError
 from .operations import operation
-
-if TYPE_CHECKING:
-    from .store import Store
+from .store import PROJECT_JOB_INDEXES, Store
 
 LAYOUT = "project-folders-v1"
 DATABASE = "project.sqlite3"
@@ -30,7 +28,7 @@ CREATE TABLE IF NOT EXISTS job_notifications (job_id TEXT PRIMARY KEY, token TEX
 CREATE TABLE IF NOT EXISTS file_routes (logical TEXT PRIMARY KEY, target TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_routes (job_id TEXT PRIMARY KEY, target TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS view_hashes (path TEXT PRIMARY KEY, sha256 TEXT NOT NULL);
-"""
+""" + PROJECT_JOB_INDEXES
 CATALOG = """
 CREATE TABLE IF NOT EXISTS workspace_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS project_catalog (id TEXT PRIMARY KEY, directory TEXT NOT NULL UNIQUE);
@@ -110,6 +108,12 @@ def atomic_text(path: Path, content: str) -> None:
 
 def encode(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False) + '\n'
+
+
+def _project_uri(directory: Path, mode: Literal['ro', 'rw'] = 'rw') -> str:
+    # SQLite parses '#' and '%xx' as URI syntax. Escape Finder names first and
+    # open existing projects only, even if a folder goes offline after discovery.
+    return (directory / DATABASE).as_uri() + '?mode=' + mode
 
 
 def _project_folder_id(directory: Path) -> str | None:
@@ -402,11 +406,16 @@ class ProjectConnection(sqlite3.Connection):
         return False
 
 
-def connect_project(store: Store, pid: str) -> sqlite3.Connection:
-    directory = store.project_directory(pid)
-    connection = sqlite3.connect(f'file:{directory / DATABASE}?mode=rw', uri=True, timeout=30, factory=ProjectConnection)
+def connect_project(store: Store, pid: str, directory: Path) -> sqlite3.Connection:
+    try:
+        connection = sqlite3.connect(_project_uri(directory), uri=True, timeout=30, factory=ProjectConnection)
+    except sqlite3.OperationalError as exc:
+        if not (directory / DATABASE).is_file():
+            raise ChromaError('project_offline', '项目数据库已离线，请恢复后重试。', project_id=pid) from exc
+        raise
     connection.store, connection.project_id = store, pid
-    connection.executescript('''CREATE TEMP TABLE changed_records(kind TEXT,id TEXT);
+    # Portable projects may have been created before queue indexes were added.
+    connection.executescript(PROJECT_JOB_INDEXES + '''CREATE TEMP TABLE changed_records(kind TEXT,id TEXT);
 CREATE TEMP TRIGGER changed_insert AFTER INSERT ON main.records BEGIN INSERT INTO changed_records VALUES (new.kind,new.id); END;
 CREATE TEMP TRIGGER changed_update AFTER UPDATE ON main.records BEGIN INSERT INTO changed_records VALUES (new.kind,new.id); END;
 ''')
@@ -715,5 +724,4 @@ class ProjectStorageOperations:
 
 
 if __name__ == '__main__':
-    from .store import Store
     print(encode(migrate(Store(Path(sys.argv[1])))))

@@ -8,6 +8,7 @@ import pytest
 from chromascript.audio import AudioClip, AudioSynthesis, AudioTimeline
 from chromascript.errors import ChromaError
 from chromascript.images import file_hash
+from chromascript.operations import execute
 from chromascript.project_storage import migrate
 from chromascript.service import Service
 from chromascript.store import Store
@@ -81,6 +82,54 @@ def test_folder_move_offline_and_portable_restore(tmp_path):
     with pytest.raises(ChromaError, match='不存在|缺失'):
         service.get_project(pid)
     assert not renamed.exists()
+
+
+@pytest.mark.parametrize("partitioned", [False, True])
+def test_active_job_cursor_survives_a_disappearing_first_page_row(tmp_path, partitioned):
+    service = Service(tmp_path)
+    project = service.create_project("Queue")["project"]["id"]
+    if partitioned:
+        migrate(service.store)
+    ids = [f"job-{i:03}" for i in range(201)]
+    with service.store.connect(project) as db:
+        db.executemany(
+            "INSERT INTO records VALUES ('job',?,?)",
+            [(identity, json.dumps({
+                "project_id": project, "id": identity, "kind": "frame", "status": "queued",
+                "progress": 0.0, "scene_id": "scene",
+            })) for identity in ids],
+        )
+    first = execute(service, "list_job_summaries", {"active_only": True})
+    assert [item["id"] for item in first["items"]] == ids[:200]
+    service.cancel_job(ids[0])
+    last = execute(service, "list_job_summaries", {
+        "active_only": True, "cursor": first["next_cursor"],
+    })
+    assert [item["id"] for item in last["items"]] == [ids[-1]]
+    assert last["next_cursor"] is None
+
+
+def test_partitioned_pages_preserve_order_across_databases_and_cursors(tmp_path):
+    service = Service(tmp_path)
+    migrate(service.store)
+    first, second = sorted(service.create_project(name)["project"]["id"] for name in ("A", "B"))
+    for project, identity, stamp in (
+        (first, "c", "01"), (second, "d", "02"), (first, "b", "03"),
+        (second, "a", "04"), (first, "e", "03"),
+    ):
+        job = dict(id=identity, project_id=project, status="completed", created_at=stamp)
+        service.store.put("job", identity, job)
+        service.store.put("artifact", identity, {**job, "job_id": identity})
+    for read in (service.list_jobs, service.list_artifacts):
+        page = read(offset=1, limit=3)
+        assert page["total"] == 5
+        assert [item["id"] for item in page["items"]] == ["e", "b", "d"]
+        assert read(project_id=first, limit=1, offset=2)["items"][0]["id"] == "c"
+        assert read(offset=5)["items"] == []
+    head = service.list_job_summaries(limit=3)
+    tail = service.list_job_summaries(cursor=head["next_cursor"])
+    assert [job["id"] for job in head["items"] + tail["items"]] == ["b", "c", "e", "a", "d"]
+    assert tail["next_cursor"] is None
 
 
 def test_projection_conflicts_and_missing_files(tmp_path):

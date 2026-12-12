@@ -38,6 +38,7 @@ from .motion_sources import write_sources
 from .motion_timing import motion_time_plan
 from .motion_video_plan import VideoExecution
 from .presets import builtins
+from .preview import PreviewPacer
 from .prores import prores_capability
 from .store import Store, canonical, now
 from .subtitles import write_subtitles
@@ -220,11 +221,22 @@ def run_motion(root: Path, job_id: str) -> None:
         masters = directory / "masters"
         manifest_file = masters / "sequence.json"
 
-        def serial_frames(indices: list[int], expected: dict[str, Any] | None = None) -> Generator[tuple[int, Path], None, None]:
+        def serial_frames(indices: list[int], expected: dict[str, Any] | None = None) -> Generator[tuple[int, Path | memoryview], None, None]:
             if spec is None:
                 from .sequence_render import iter_sequence_frames
 
-                yield from iter_sequence_frames(snapshot, work, indices, expected)
+                # Resume only after the consumer finishes the previous frame.
+                # Parallel render slots and browser ACK deadlines are not paused.
+                can_yield = all(
+                    work_item["spec"].get("engine", "wgsl") in {"wgsl", "python-float-v1"}
+                    for work_item in snapshot["works"].values()
+                )
+                pacer = PreviewPacer()
+                with closing(iter_sequence_frames(snapshot, work, indices, expected)) as frames:
+                    for index, composite in frames:
+                        yield index, composite
+                        if can_yield and index != indices[-1]:
+                            pacer.between_frames(store.preview_busy_until)
             else:
                 yield from iter_float_frames(spec, work, indices, expected_gpu=expected,
                                              render_scale=output.render_scale, time_plan=time_plan)
@@ -281,7 +293,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 # masters. Missing recovery identity must never certify a mixed cache.
                 raise ChromaError("gpu_changed", "母版缓存缺少已验证的 GPU 身份，请重新提交任务。")
 
-            def save_master(index: int, raw: Path) -> np.ndarray:
+            def save_master(index: int, raw: Path | memoryview) -> np.ndarray:
                 if bundle is not None:
                     bundle.check_volume()
                 # Persist actual GPU identity before the first reusable EXR. This also
@@ -300,7 +312,7 @@ def run_motion(root: Path, job_id: str) -> None:
                          (0.95 if video_preset else 0.7) * len(entries) / settings.frames, len(entries))
                 return prepared.pixels
 
-            def accept_frame(index: int, raw: Path) -> None:
+            def accept_frame(index: int, raw: Path | memoryview) -> None:
                 save_master(index, raw)
 
             progress("rendering", 0)
@@ -462,11 +474,12 @@ def run_motion(root: Path, job_id: str) -> None:
                         if bundle is not None:
                             bundle.check_volume()
                         progress("encoding", 0.95 * index / settings.frames, index)
-                        # The current transport already occupies disk and is
-                        # removed before the next one; do not reserve it twice.
+                        # A serial producer may own a disk frame. The sequence
+                        # compositor instead hands us the associated pixels in memory.
                         if shutil.disk_usage(work).free <= 0:
                             raise ChromaError("disk_space", "导出盘剩余空间不足，已停止仅视频渲染。请释放空间后重新执行。")
-                        pixels = decode_float_frame(raw.read_bytes(), settings.width, settings.height, output.render_scale, source_space)
+                        pixels = decode_float_frame(raw.read_bytes() if isinstance(raw, Path) else raw,
+                                                    settings.width, settings.height, output.render_scale, source_space)
                         if index == 0:
                             write_image(thumbnail, resize_srgb(transform(pixels, "sRGB"), 1280), space="sRGB", depth=8,
                                         disk_reserve_bytes=0)  # No hidden animation reserve.

@@ -11,6 +11,7 @@ import { Play, RefreshCw } from "lucide-react";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
 import { call, encodeHDRPreview } from "./api";
+import { usePreviewPressure } from "./livePreview";
 import {
   Button,
   Field,
@@ -32,6 +33,7 @@ type Picture = {
   channel: string;
   recipe: string;
   frames: number;
+  fps: MotionSpec["fps"];
   ready: boolean;
   hdrPreview: boolean;
   sceneId: string;
@@ -47,6 +49,7 @@ export const MotionPreview = memo(function MotionPreview({
   active,
   composing,
   externalFrame,
+  moving = false,
   onPresented,
   monitorPanel,
   command: menuCommand,
@@ -58,6 +61,7 @@ export const MotionPreview = memo(function MotionPreview({
   composing: boolean;
   command?: boolean;
   externalFrame?: number;
+  moving?: boolean;
   onPresented?: () => void;
   /** The program monitor owns the expanded view across clip and engine changes. */
   monitorPanel?: RefObject<PreviewPanelHandle | null>;
@@ -73,6 +77,8 @@ export const MotionPreview = memo(function MotionPreview({
   } | null>(null);
   const [retry, setRetry] = useState(0);
   const [frame, setFrame] = useState(0);
+  const pressure = usePreviewPressure(active && moving);
+  const seekStarted = useRef<number | null>(null);
   const [requestedFrame, setRequestedFrame] = useState<number | null>(null);
   const requested = useRef<number | null>(null);
   const requestFrame = useCallback((value: number | null) => {
@@ -84,9 +90,13 @@ export const MotionPreview = memo(function MotionPreview({
       // Keep the decoded/audio clock separate from transport intent. A late frame
       // must not undo queued steps or move the thumb away from the newest target.
       setFrame(value);
+      if (seekStarted.current !== null) {
+        pressure(performance.now() - seekStarted.current);
+        seekStarted.current = null;
+      }
       if (requested.current === value) requestFrame(null);
     },
-    [requestFrame],
+    [requestFrame, pressure],
   );
   const [playing, setPlaying] = useState(false);
   const [hdrPreview, setHdrPreview] = useState(externalFrame === undefined);
@@ -102,18 +112,33 @@ export const MotionPreview = memo(function MotionPreview({
   latestFrame.current = frame;
   // A frame acknowledgement must not serialize up to 2 MB of unchanged source.
   const recipe = useMemo(() => (spec ? JSON.stringify(spec) : ""), [spec]);
+  const external = externalFrame !== undefined;
+  const movingFrame = moving ? frame : undefined;
   const accepted = pictures.find((picture) => picture.ready);
   useEffect(() => {
-    if (active && accepted?.recipe === recipe && !error) onPresented?.();
-  }, [active, accepted?.recipe, recipe, error, onPresented]);
+    if (
+      active &&
+      accepted?.recipe === recipe &&
+      !error &&
+      (externalFrame === undefined || frame === externalFrame)
+    )
+      onPresented?.();
+  }, [
+    active,
+    accepted?.recipe,
+    recipe,
+    error,
+    onPresented,
+    frame,
+    externalFrame,
+  ]);
   const command = useCallback(
     (type: string, value?: number) => {
       const picture = current.current.find((item) => item.ready);
       if (picture && type === "seek" && value !== undefined) {
         requestFrame(value);
-        const spec: MotionSpec = JSON.parse(picture.recipe);
         audio.current?.seek(
-          (value * spec.fps.denominator) / spec.fps.numerator,
+          (value * picture.fps.denominator) / picture.fps.numerator,
         );
       }
       if (hdr.current?.enabled) {
@@ -143,8 +168,27 @@ export const MotionPreview = memo(function MotionPreview({
   useEffect(() => {
     // Audition owns one device clock. Drive this retained picture by explicit
     // frames and leave its ordinary player/audio disabled; no candidate remounts.
-    if (externalFrame !== undefined && accepted) command("seek", externalFrame);
-  }, [externalFrame, accepted, command]);
+    if (!active || externalFrame === undefined || !accepted) {
+      seekStarted.current = null;
+      return;
+    }
+    const send = () => {
+      seekStarted.current = moving ? performance.now() : null;
+      command("seek", externalFrame);
+    };
+    // Send a new external target on acknowledgement instead of enqueuing every
+    // pointer position. Some players omit a repeated-frame acknowledgement,
+    // so let the latest request through after a short bounded wait.
+    if (moving && seekStarted.current !== null) {
+      const remaining = 100 - (performance.now() - seekStarted.current);
+      if (remaining > 0) {
+        const timer = window.setTimeout(send, remaining);
+        return () => window.clearTimeout(timer);
+      }
+      pressure(100);
+    }
+    if (movingFrame !== externalFrame) send();
+  }, [active, externalFrame, accepted, command, moving, movingFrame, pressure]);
 
   useEffect(() => {
     setPictures([]);
@@ -372,47 +416,63 @@ export const MotionPreview = memo(function MotionPreview({
     }
     let cancelled = false;
     const abort = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setPending(true);
-      setError(null);
-      command("pause");
-      try {
-        const reply = await call<{ html: string; channel: string }>(
-          "compile_motion_preview",
-          {
-            spec: JSON.parse(recipe),
-            hdr_preview: hdrPreview && hdrVideoSupport(),
-          },
-          AbortSignal.any([abort.signal, AbortSignal.timeout(50000)]),
-        );
-        if (!cancelled)
-          setPictures((old) => [
-            ...old.filter((item) => item.ready),
+    // Only source typing needs a debounce. A saved clip can compile on first
+    // visibility without resetting the timer as the playhead moves.
+    const timer = window.setTimeout(
+      async () => {
+        setPending(true);
+        setError(null);
+        command("pause");
+        try {
+          const source: MotionSpec = JSON.parse(recipe);
+          const reply = await call<{ html: string; channel: string }>(
+            "compile_motion_preview",
             {
-              ...reply,
-              recipe,
-              frames: JSON.parse(recipe).frames,
-              ready: false,
-              hdrPreview,
-              sceneId,
-              retry,
+              spec: source,
+              hdr_preview: hdrPreview && hdrVideoSupport(),
             },
-          ]);
-      } catch (cause) {
-        if (!cancelled) {
-          setError({
-            message: cause instanceof Error ? cause.message : String(cause),
-          });
-          setPending(false);
+            AbortSignal.any([abort.signal, AbortSignal.timeout(50000)]),
+          );
+          if (!cancelled)
+            setPictures((old) => [
+              ...old.filter((item) => item.ready),
+              {
+                ...reply,
+                recipe,
+                frames: source.frames,
+                fps: source.fps,
+                ready: false,
+                hdrPreview,
+                sceneId,
+                retry,
+              },
+            ]);
+        } catch (cause) {
+          if (!cancelled) {
+            setError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            });
+            setPending(false);
+          }
         }
-      }
-    }, 350);
+      },
+      external ? 0 : 350,
+    );
     return () => {
       cancelled = true;
       abort.abort();
       window.clearTimeout(timer);
     };
-  }, [recipe, active, composing, sceneId, retry, command, hdrPreview]);
+  }, [
+    recipe,
+    active,
+    composing,
+    sceneId,
+    retry,
+    command,
+    hdrPreview,
+    external,
+  ]);
 
   useEffect(() => {
     const candidate = pictures.find((picture) => !picture.ready);

@@ -107,18 +107,20 @@ def _shader_data(processor: Any, source: MotionSourceSpace) -> dict[str, Any]:
 
 
 def decode_float_frame(
-    data: bytes, width: int, height: int, render_scale: int = 1,
+    data: bytes | memoryview, width: int, height: int, render_scale: int = 1,
     source: MotionSourceSpace = SOURCE_SPACE,
 ) -> np.ndarray:
     working_space(source)  # Reject encoded/unknown inputs even for the identity path.
     if render_scale not in (1, 2, 4) or len(data) != width * height * render_scale**2 * 16:
         raise ChromaError("motion_frame", "浮点帧字节数与画面规格不符。")
-    pixels = np.frombuffer(data, dtype="<f4").reshape(height * render_scale, width * render_scale, 4).copy()
+    pixels = np.frombuffer(data, dtype="<f4").reshape(height * render_scale, width * render_scale, 4)
     if not np.isfinite(pixels).all() or np.any((pixels[..., 3] < 0) | (pixels[..., 3] > 1)):
         raise ChromaError("motion_frame", "浮点帧包含非有限 RGB 或超出 0..1 的 Alpha。")
     # WebGL rows start at the bottom; normal blending accumulates associated RGB.
     # Unassociate in linear light before OCIO; zero-coverage RGB has no contribution.
-    pixels = np.ascontiguousarray(pixels[::-1])
+    # Reverse rows and take ownership in one pass. Even a single row needs a
+    # writable copy before unassociation, as the source may be immutable.
+    pixels = pixels[::-1].copy(order="C")
     if render_scale > 1:
         # Integrate associated radiance and coverage before unassociation or any
         # display transform. Float64 accumulation avoids overflow in a finite HDR average.
@@ -126,9 +128,9 @@ def decode_float_frame(
             axis=(1, 3), dtype=np.float64
         ).astype(np.float32)
     alpha = pixels[..., 3:4]
-    pixels[..., :3] = np.divide(
-        pixels[..., :3], alpha, out=np.zeros_like(pixels[..., :3]), where=alpha > 0
-    )
+    rgb = pixels[..., :3]
+    np.divide(rgb, alpha, out=rgb, where=alpha > 0)
+    rgb[alpha[..., 0] == 0] = 0
     # Native AP1 needs no round trip through Rec.709. Other linear inputs only
     # change primaries/white point here; display rendering belongs to the exit.
     return pixels if source == "ACEScg" else transform(pixels, "ACEScg", source=source)

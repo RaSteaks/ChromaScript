@@ -30,7 +30,7 @@ import {
   Toast,
   Textarea,
 } from "./components";
-import { CodeEditor } from "./CodeEditor";
+import { CodeEditor } from "./LazyCodeEditor";
 import { MotionSourceFiles, sourceFilesError } from "./MotionSourceEditor";
 import { DeliveryDestination } from "./DeliveryDestination";
 import { OpenExportFolder } from "./ExportFolders";

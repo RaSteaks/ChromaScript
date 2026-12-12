@@ -1,5 +1,6 @@
-/** One shared SSE connection; events invalidate the existing operation reads. */
+/** Reuse the Dock's SSE connection through IPC when the shell supports it. */
 import { connect } from "./api";
+import { isDesktop, listenForJobs } from "./desktop";
 
 type JobChange = { project_id: string; job_id: string; kind: string } | null;
 type Listener = {
@@ -7,60 +8,86 @@ type Listener = {
   error: (cause: Error) => void;
 };
 const listeners = new Set<Listener>();
-let source: EventSource | null = null;
-let retryTimer: number | undefined;
-let connecting = false;
+let connection: AbortController | null = null;
 
-function open() {
-  if (listeners.size && !source) {
-    // Same-site HttpOnly session cookies authenticate SSE without URL tokens.
-    source = new EventSource("/api/job-events");
-    source.onmessage = (event) => {
-      const change = JSON.parse(event.data) as JobChange;
-      for (const entry of listeners) entry.change(change);
-    };
-    source.onerror = () => {
-      for (const entry of listeners)
-        entry.error(new Error("任务通知连接中断，正在重新连接。"));
-      source?.close();
-      source = null;
-      reconnect();
-    };
-  }
+function broadcast(change: JobChange) {
+  for (const entry of listeners) entry.change(change);
 }
 
-function reconnect() {
-  if (!listeners.size || retryTimer !== undefined || connecting) return;
-  retryTimer = window.setTimeout(async () => {
-    retryTimer = undefined;
-    connecting = true;
+async function open(signal: AbortSignal) {
+  if (isDesktop()) {
     try {
-      // A daemon restart rotates credentials. Refresh the HttpOnly cookie and
-      // operation token before reopening, then reconcile on the initial signal.
-      await connect(AbortSignal.timeout(10000));
-      open();
-    } catch (cause) {
-      // A failed session request distinguishes a disconnected daemon from a dropped stream.
-      if (cause instanceof Error)
-        for (const entry of listeners) entry.error(cause);
-    } finally {
-      connecting = false;
-      if (!source) reconnect();
+      const stop = await listenForJobs((changes) => {
+        if (signal.aborted) return;
+        for (const change of changes ?? [null]) broadcast(change);
+      });
+      if (signal.aborted) return stop?.();
+      if (stop) {
+        signal.addEventListener("abort", stop, { once: true });
+        // Close the gap between the initial read and IPC registration.
+        broadcast(null);
+        return;
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      console.warn("桌面任务通知不可用，改用本地事件流", error);
+    }
+  }
+
+  // The first SSE event requests reconciliation. Detach stale callbacks before
+  // a replacement service (possibly of another version) can send events.
+  const source = new EventSource("/api/job-events");
+  signal.addEventListener("abort", () => source.close(), { once: true });
+  source.onmessage = (event) => {
+    if (!signal.aborted) broadcast(JSON.parse(event.data) as JobChange);
+  };
+  source.onerror = () => {
+    if (signal.aborted) return;
+    for (const entry of listeners)
+      entry.error(new Error("任务通知连接中断，正在重新连接。"));
+    resetJobConnection(true);
+  };
+}
+
+function resetJobConnection(recoverSession: boolean) {
+  connection?.abort();
+  connection = null;
+  if (!listeners.size) return;
+  connection = new AbortController();
+  const signal = connection.signal;
+  if (!recoverSession) {
+    void open(signal);
+    return;
+  }
+  const retry = window.setTimeout(async () => {
+    try {
+      await connect(AbortSignal.any([signal, AbortSignal.timeout(10000)]));
+      if (!signal.aborted) await open(signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof Error)
+        for (const entry of listeners) entry.error(error);
+      resetJobConnection(true);
     }
   }, 1500);
+  signal.addEventListener("abort", () => window.clearTimeout(retry), {
+    once: true,
+  });
+}
+
+// Desktop recovery already exchanged credentials in place. Re-read the shell's
+// capabilities even if the project, selection and all mounted observers survived.
+export function reconnectJobs() {
+  resetJobConnection(false);
+  broadcast(null);
 }
 
 function subscribe(listener: Listener) {
   listeners.add(listener);
-  if (retryTimer === undefined && !connecting) open();
+  if (!connection) resetJobConnection(false);
   return () => {
     listeners.delete(listener);
-    if (!listeners.size) {
-      source?.close();
-      source = null;
-      window.clearTimeout(retryTimer);
-      retryTimer = undefined;
-    }
+    if (!listeners.size) resetJobConnection(false);
   };
 }
 

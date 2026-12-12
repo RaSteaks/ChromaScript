@@ -6,6 +6,7 @@ import importlib
 import inspect
 from contextlib import nullcontext
 from dataclasses import dataclass
+from functools import cache
 from typing import Any, Callable, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, ValidationError, create_model
@@ -76,6 +77,13 @@ def execute(service: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any
         )
 
 
+@cache
+def _input_schema(model: type[BaseModel]) -> dict[str, Any]:
+    # Input classes are immutable once registered. Cache their schema only,
+    # never a workspace's capabilities, paths or current device state.
+    return model.model_json_schema()
+
+
 def catalogue() -> list[dict[str, Any]]:
     # Load registration lazily so schema discovery also works without the HTTP app.
     importlib.import_module("chromascript.service")
@@ -83,7 +91,7 @@ def catalogue() -> list[dict[str, Any]]:
         {
             "name": "chromascript." + op.name,
             "description": op.description,
-            "inputSchema": op.input_model.model_json_schema(),
+            "inputSchema": _input_schema(op.input_model),
         }
         for op in REGISTRY.values()
     ]

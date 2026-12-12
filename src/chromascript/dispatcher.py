@@ -17,6 +17,7 @@ class Dispatcher:
     def __init__(self, store: Store):
         self.store = store
         self.stop_event = threading.Event()
+        self.wake = threading.Event()
         self.children: dict[str, subprocess.Popen[Any]] = {}
         self.lock_file = (store.root / "dispatcher.lock").open("a")
         fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -30,15 +31,21 @@ class Dispatcher:
     def close(self) -> None:
         # Do not kill independent workers on a transport/server shutdown.
         self.stop_event.set()
+        self.wake.set()
         self.thread.join(timeout=3)
         self.lock_file.close()
 
     def loop(self) -> None:
-        while not self.stop_event.wait(0.3):
+        while not self.stop_event.is_set():
+            self.wake.clear()
             try:
                 self.tick()
             except Exception as exc:
                 print(f"Dispatcher: {exc}", file=sys.stderr, flush=True)
+            # Commits wake the queue immediately. Still check for missed worker
+            # notifications and orphaned processes after a daemon restart.
+            if not self.stop_event.is_set():
+                self.wake.wait(0.5 if self.children else 2.0)
 
     def tick(self) -> None:
         # Recover committed worker signals even when the final HTTP notification
@@ -48,9 +55,8 @@ class Dispatcher:
             if child.poll() is not None:
                 del self.children[id]
         running = False
-        for job in self.store.list("job"):
-            if job["status"] != "running":
-                continue
+        jobs, queued = self.store.dispatch_candidates()
+        for job in jobs:
             alive = False
             try:
                 p = psutil.Process(job["pid"])
@@ -64,7 +70,7 @@ class Dispatcher:
             if alive:
                 running = True
             else:
-                # The worker may finish after list() but before this transaction.
+                # The worker may finish after the queue read but before this transaction.
                 # Only interrupt the same still-running process we actually checked.
                 def interrupt_if_current(
                     j: dict[str, Any], observed: dict[str, Any] = job
@@ -86,10 +92,11 @@ class Dispatcher:
                 running = running or current["status"] == "running"
         if running:
             return
-        queued = [j for j in reversed(self.store.list("job")) if j["status"] == "queued"]
-        if not queued:
+        # Reuse this tick's queue snapshot. The transactional claim below still
+        # checks for cancellation, and later submissions enter the next tick.
+        if queued is None:
             return
-        job = queued[0]
+        job = queued
         path = self.store.file(f"jobs/{job['id']}/worker.log")
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("ab") as log:

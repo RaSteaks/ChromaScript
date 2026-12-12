@@ -271,6 +271,17 @@ def test_http_live_preview_uses_shared_strict_contract(tmp_path, renderer):
         response = client.post("/api/operations/render_live_preview", json=body, headers=headers)
         assert response.status_code == 200
         assert response.json()["images"][0]["mime_type"] == "image/png"
+        binary_headers = {**headers, "Accept": "image/png"}
+        png = client.post("/api/operations/render_live_preview", json=body, headers=binary_headers)
+        assert png.headers["content-type"] == "image/png"
+        assert png.content == base64.b64decode(response.json()["images"][0]["data"])
+        draft = client.post(
+            "/api/operations/render_live_preview",
+            json={"request": {**body["request"], "width": 64, "height": 32, "quality": "draft", "frame": 41}},
+            headers=binary_headers,
+        )
+        assert draft.headers["x-frame"] == "41"
+        assert Image.open(BytesIO(draft.content)).size == (32, 16)
         assert app.state.service.list_jobs()["total"] == 0
         body["request"]["samples"] = 16
         assert (

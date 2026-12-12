@@ -440,7 +440,7 @@ process.stdin.destroy();
         sequence_render.iter_sequence_frames(snapshot, tmp_path, [0, 1, 3], None)
     ) as frames:
         for (index, raw), red in zip(frames, [0, 8, 10], strict=True):
-            pixel = decode_float_frame(raw.read_bytes(), 2, 1, source="ACEScg")[0, 0]
+            pixel = decode_float_frame(raw, 2, 1, source="ACEScg")[0, 0]
             assert pixel[0] == red and pixel[3] == (index != 0)
     prior = json.loads((tmp_path / "gpu-verified.json").read_text())
     prior["motion_scene:m"]["renderer"] = "different device"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from io import BytesIO
 from typing import Any, Literal
 
@@ -24,6 +25,9 @@ class LivePreviewRequest(Model):
     height: int = Field(default=2160, ge=16, le=8192)
     fps: Rational = Field(default_factory=Rational)
     frame: int = Field(default=0, ge=0, le=10_000_000)
+    # Only the transient raster changes. Shader coordinates/time and all
+    # persisted RenderSettings continue to use the original logical canvas.
+    quality: Literal["standard", "reduced", "draft"] = "standard"
 
     def proxy_size(self, minimum: int) -> tuple[int, int]:
         # Fit a landscape/portrait 720p raster without upscaling small sources.
@@ -32,6 +36,10 @@ class LivePreviewRequest(Model):
             1.0, PREVIEW_MAX_DIMENSION / max(self.width, self.height),
             PREVIEW_SHORT_DIMENSION / min(self.width, self.height),
         )
+        # Keep both axes on the same scale until the shorter side reaches its
+        # minimum. Never enlarge a proxy to satisfy an adaptive quality hint.
+        factor = {"standard": 1.0, "reduced": 0.75, "draft": 0.5}[self.quality]
+        scale = min(scale, max(scale * factor, minimum / min(self.width, self.height)))
         return max(minimum, round(self.width * scale)), max(minimum, round(self.height * scale))
 
     def settings(self) -> RenderSettings:
@@ -57,6 +65,30 @@ class SequenceLivePreviewRequest(LivePreviewRequest):
     def settings(self) -> MotionRenderSettings:
         width, height = self.proxy_size(1)
         return MotionRenderSettings(width=width, height=height, fps=self.fps, samples=1, frames=1)
+
+
+class PreviewPacer:
+    """One worker's cooperative yield, only between fully consumed frames."""
+
+    def __init__(self) -> None:
+        self.last_frame = time.monotonic()
+        self.waited = 0.0
+        self.work = 0.0
+
+    def between_frames(self, busy_until: float) -> None:
+        now = time.monotonic()
+        elapsed = now - self.last_frame
+        self.work += elapsed
+        self.last_frame = now
+        if now >= busy_until:
+            return
+        # Spend at most 5% on explicit waits, leaving headroom for scheduling
+        # overhead. Charge actual sleep and never catch up unused idle budget.
+        delay = min(0.012, busy_until - now, elapsed * 0.05, self.work * 0.05 - self.waited)
+        if delay >= 0.001:
+            time.sleep(delay)
+            self.last_frame = time.monotonic()
+            self.waited += self.last_frame - now
 
 
 def preview_png(image: NDArray[np.float32]) -> bytes:

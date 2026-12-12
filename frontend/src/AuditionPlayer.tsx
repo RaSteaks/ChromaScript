@@ -587,11 +587,11 @@ function AuditionPicture({
           externalFrame={frame}
         />
       )}
-      {ctx.work_kind === "wgsl" && live.reply?.images[0] && (
+      {ctx.work_kind === "wgsl" && live.reply && (
         <img
           className="audition-picture"
           alt="固定版本画面试听"
-          src={`data:image/png;base64,${live.reply.images[0].data}`}
+          src={live.reply.src}
         />
       )}
       <Notice error text={error || live.error} />

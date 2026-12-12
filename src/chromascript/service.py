@@ -12,12 +12,13 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import numpy as np
 import psutil
-from pydantic import ValidationError
+from pydantic import Field, StrictBool, ValidationError
 
 from .appearance import ColorAppearanceRequest, resolve_color
 from .artifacts import archive_members, artifact_path, stream_zip
@@ -81,6 +82,8 @@ from .tools import tool_report
 class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperations, MotionOperations, MotionSamplingOperations, CloudMusicOperations, AudioReviewOperations, MediaAnalysisOperations):
     def __init__(self, root: Path, export_roots: list[Path] | None = None):
         self.operation_lock = threading.RLock()
+        self.preview_busy_until = 0.0
+        self._renderer_lock = threading.Lock()
         self.feedback_condition = threading.Condition()
         # Slow local listening reviews run independently of project editing/preview requests.
         self.audio_review_lock = threading.Lock()
@@ -100,9 +103,11 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
 
     @property
     def renderer(self) -> Renderer:
-        if self._renderer is None:
-            self._renderer = Renderer()
-        return self._renderer
+        # GPU discovery and transient draws can now run alongside project reads.
+        with self._renderer_lock:
+            if self._renderer is None:
+                self._renderer = Renderer()
+            return self._renderer
 
     def project(self, id: str, writable: bool = False) -> dict[str, Any]:
         value = self.store.get("project", id)
@@ -138,7 +143,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
             "limit": limit,
         }
 
-    @operation("Query GPU, formats, output sizes, frame rates, and all callable operations.")
+    @operation("Query GPU, formats, output sizes, frame rates, and all callable operations.", serialized=False)
     def get_capabilities(self) -> dict[str, Any]:
         return {
             "version": "0.1.0",
@@ -514,10 +519,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     @operation("Archive or restore a project after active jobs finish or are cancelled.")
     def archive_project(self, project_id: str, archived: bool = True) -> dict[str, Any]:
         self.project(project_id)
-        if any(
-            j["project_id"] == project_id and j["status"] in {"queued", "running"}
-            for j in self.store.list("job")
-        ):
+        if self.list_jobs(project_id, limit=1, active_only=True)["total"]:
             raise ChromaError("active_jobs", "Finish or cancel active jobs first")
         def change(p: dict[str, Any]) -> dict[str, Any]:
             return {**p, "archived": archived, "updated_at": now()}
@@ -636,24 +638,31 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         _, spec, rid = self.scene(scene_id, revision_id)
         return {**self.renderer.validate(spec), "revision_id": rid}
 
-    @operation(
-        "Render an unsaved draft as a bounded, single-sample sRGB PNG without creating a job."
-    )
-    def render_live_preview(self, request: LivePreviewRequest | SequenceLivePreviewRequest) -> dict[str, Any]:
-        settings = request.settings()
+    @operation("Report transient preview pressure. Expires automatically after one second.", serialized=False)
+    def report_preview_activity(self, busy: StrictBool) -> dict[str, Any]:
+        self.preview_busy_until = time.monotonic() + 1.0 if busy else 0.0
+        return {"busy": busy}
+
+    def live_preview_pixels(self, request: LivePreviewRequest | SequenceLivePreviewRequest) -> np.ndarray:
         # Use the draft's logical coordinates and rational time at reduced raster
         # resolution; scene storage and full-quality delivery settings stay untouched.
-        image = self.renderer.render(
+        return self.renderer.render(
             request.spec,
-            settings,
+            request.settings(),
             request.frame,
             resolution=(request.width, request.height),
         )
+
+    @operation(
+        "Render an unsaved draft as a bounded, single-sample sRGB PNG without creating a job.",
+        serialized=False,
+    )
+    def render_live_preview(self, request: LivePreviewRequest | SequenceLivePreviewRequest) -> dict[str, Any]:
         return {
-            "images": [preview_image(image)],
+            "images": [preview_image(self.live_preview_pixels(request))],
             "frame": request.frame,
             "fps": request.fps.model_dump(),
-            "samples": settings.samples,
+            "samples": 1,
             "transient": True,
         }
 
@@ -1116,32 +1125,44 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
             export_directory=export_directory,
         )
 
-    @operation("List jobs and stages with pagination.")
+    @operation(
+        "List jobs with pagination. Optionally filter active jobs or changed IDs "
+        "and return compact status summaries.",
+        serialized=False,
+    )
     def list_jobs(
         self,
         project_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
         kind: Literal["frame", "preview", "sequence", "delivery", "probe", "motion"] | None = None,
+        summary: StrictBool = False,
+        active_only: StrictBool = False,
+        job_ids: Annotated[list[str], Field(min_length=1, max_length=200)] | None = None,
     ) -> dict[str, Any]:
-        # Filter before pagination so a browser-animation queue cannot be hidden
-        # behind an unrelated page of native-rendering jobs.
-        return self.page(
-            [
-                j
-                for j in self.store.list("job")
-                if (project_id is None or j["project_id"] == project_id)
-                and (kind is None or j["kind"] == kind)
-            ],
-            limit,
-            offset,
+        # Read transactions do not queue behind GPU previews or project mutations.
+        return self.store.job_page(
+            project_id, kind, limit, offset, summary=summary, active_only=active_only,
+            job_ids=job_ids,
         )
 
-    @operation("Read durable progress, errors, and artifact IDs.")
+    @operation(
+        "Scan compact job statuses in stable project/job ID order. Pass next_cursor "
+        "unchanged until null. Active-only scans skip jobs that have finished.",
+        serialized=False,
+    )
+    def list_job_summaries(
+        self, cursor: tuple[str, str] | None = None,
+        limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 200,
+        active_only: StrictBool = False,
+    ) -> dict[str, Any]:
+        return self.store.job_summaries(cursor, limit, active_only)
+
+    @operation("Read durable progress, errors, and artifact IDs.", serialized=False)
     def get_job(self, job_id: str) -> dict[str, Any]:
         return {
             "job": self.store.get("job", job_id),
-            "artifacts": [a for a in self.store.list("artifact") if a["job_id"] == job_id],
+            "artifacts": self.store.job_artifacts(job_id),
         }
 
     @operation("Read a bounded tail of the worker log.")
@@ -1218,7 +1239,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     def retry_export(self, job_id: str) -> dict[str, Any]:
         return self.resume_job(job_id)
 
-    @operation("List managed artifacts with optional project/job filtering.")
+    @operation("List managed artifacts with optional project/job filtering.", serialized=False)
     def list_artifacts(
         self,
         project_id: str | None = None,
@@ -1226,16 +1247,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
-        return self.page(
-            [
-                a
-                for a in self.store.list("artifact")
-                if (project_id is None or a["project_id"] == project_id)
-                and (job_id is None or a["job_id"] == job_id)
-            ],
-            limit,
-            offset,
-        )
+        return self.store.artifact_page(project_id, job_id, limit, offset)
 
     @operation("Read artifact metadata; bounded PNGs can be returned as native MCP images.")
     def get_artifact(self, artifact_id: str, include_image: bool = False) -> dict[str, Any]:
@@ -1401,8 +1413,8 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     def validate_delivery_output(self, job_id: str) -> dict[str, Any]:
         artifacts = [
             a
-            for a in self.store.list("artifact")
-            if a["job_id"] == job_id and a["kind"] == "report"
+            for a in self.store.job_artifacts(job_id)
+            if a["kind"] == "report"
         ]
         if not artifacts:
             raise ChromaError("report_pending", "The job has not produced a report yet")

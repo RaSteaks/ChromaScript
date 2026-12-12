@@ -16,6 +16,15 @@ export function isDesktop() {
 
 export const desktopInfo = () =>
   isDesktop() ? invoke<DesktopInfo>("desktop_info") : Promise.resolve(null);
+export async function listenForJobs(
+  handler: (changes: DesktopEvents["desktop:jobs"]) => void,
+) {
+  const info = await desktopInfo();
+  if (!info?.nativeJobEvents) return null;
+  return listen<DesktopEvents["desktop:jobs"]>("desktop:jobs", (event) =>
+    handler(event.payload),
+  );
+}
 export const serviceStatus = () =>
   isDesktop()
     ? invoke<ServiceStatus>("desktop_service_status")

@@ -141,7 +141,7 @@ def motion(runtime, temp):
     dest = runtime / "motion"
     dest.mkdir()
     (stage / "node_modules").rename(dest / "node_modules")
-    shutil.copytree(FRONTEND / "motion", dest / "motion")
+    shutil.copytree(FRONTEND / "motion", dest / "motion", ignore=shutil.ignore_patterns(".DS_Store"))
     for name in ("package.json", "package-lock.json"):
         shutil.copyfile(FRONTEND / name, dest / name)
     run(
@@ -474,9 +474,18 @@ def main():
         }
         manifest["chromascript"] = python(runtime, temp)
         manifest["npm"] = motion(runtime, temp)
-        shutil.copytree(FRONTEND / "dist", runtime / "web")
+        shutil.copytree(FRONTEND / "dist", runtime / "web", ignore=shutil.ignore_patterns(".DS_Store"))
         manifest["encoders"] = encoders(runtime, temp)
         manifest["smoke"] = smoke(runtime, temp)
+        # Report unpacked component sizes without following the Python/npm
+        # symlinks or conflating their targets with the compressed disk image.
+        manifest["component_bytes"] = {
+            part.name: sum(
+                file.stat().st_size for file in part.rglob("*")
+                if not file.is_symlink() and file.is_file()
+            )
+            for part in runtime.iterdir() if part.is_dir() and not part.is_symlink()
+        }
         (runtime / "MANIFEST.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
         )
@@ -484,7 +493,12 @@ def main():
         target = BUILD / "runtime"
         if target.exists():
             target.rename(temp / "previous")
-        runtime.rename(target)
+        try:
+            runtime.rename(target)
+        except OSError:
+            if (temp / "previous").exists() and not target.exists():
+                (temp / "previous").rename(target)
+            raise
         print(target)
 
 

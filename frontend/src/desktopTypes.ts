@@ -44,6 +44,7 @@ export interface ServiceStatus {
   error: { code: ServiceErrorCode; message: string; detail?: string } | null;
 }
 export interface DesktopEvents {
+  "desktop:jobs": { project_id: string; job_id: string; kind: string }[] | null;
   "desktop:menu": { id: WebCommandId };
   "desktop:drag": {
     kind: "enter" | "over" | "leave";
@@ -57,6 +58,7 @@ export interface DesktopEvents {
   "desktop:notice": { kind: "status" | "error"; message: string };
 }
 export interface DesktopInfo {
+  nativeJobEvents?: boolean;
   version: string;
   platform: "macos";
   arch: "aarch64";

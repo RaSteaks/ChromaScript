@@ -541,6 +541,43 @@ test("python engine previews through the daemon in the program monitor", async (
   });
 });
 
+test("a Python revision with identical PNG bytes is marked seen", async ({
+  page,
+}) => {
+  const { call, project } = await setup(page);
+  const py = await call<MotionReply>("create_motion_scene", {
+    project_id: project.id,
+    template_id: "python",
+  });
+  await page.getByRole("button", { name: "刷新媒体池" }).click();
+  await pool(page).getByRole("option", { name: py.scene.name }).click();
+  await page.keyboard.press(".");
+  await page.getByRole("button", { name: "保存序列", exact: true }).click();
+  await page.keyboard.press("Home");
+  const image = page.locator(".sequence-viewer img.viewer-image");
+  await expect(image).toBeVisible();
+  const seen = () =>
+    page.evaluate(
+      ({ pid, id }) =>
+        JSON.parse(localStorage.getItem("chromascript.seen." + pid) ?? "{}")[
+          "motion_scene:" + id
+        ],
+      { pid: project.id, id: py.record.id },
+    );
+  await expect.poll(seen).toBe(py.revision_id);
+  const original = await image.getAttribute("src");
+  const update = await call<MotionReply>("update_motion_scene", {
+    scene_id: py.record.id,
+    expected_revision_id: py.revision_id,
+    spec: { ...py.scene, code: py.scene.code + "\n# comment-only edit\n" },
+  });
+  await expect.poll(seen, { timeout: 12000 }).toBe(update.revision_id);
+  await expect(image).toHaveAttribute("src", original!);
+  await expect(page.locator(".timeline-clip.engine-python")).not.toContainText(
+    "新修订",
+  );
+});
+
 test("ladder persists and page shortcuts leave editable controls alone", async ({
   page,
 }) => {

@@ -13,6 +13,10 @@ type Request = {
 type Tile = { offset: number; frame: number };
 type FrameImage = { frame: number; mime_type: string; data: string };
 const decoded = new Map<string, HTMLImageElement>();
+// The strip height is fixed, but very wide shots can dominate the decoded
+// surface cache well before its entry limit. Bound both costs.
+const maxDecodedBytes = 32 * 1024 * 1024;
+let decodedBytes = 0;
 const pending = new Map<string, Promise<HTMLImageElement>>();
 const defaultCanvas: Canvas = {
   width: 1920,
@@ -44,8 +48,14 @@ async function loadFrames(args: Request, request: string, frames: number[]) {
             image.src = `data:${tile.mime_type};base64,${tile.data}`;
             await image.decode();
             decoded.set(key, image);
-            if (decoded.size > 384)
-              decoded.delete(decoded.keys().next().value!);
+            decodedBytes += image.naturalWidth * image.naturalHeight * 4;
+            while (decoded.size > 384 || decodedBytes > maxDecodedBytes) {
+              const oldest = decoded.entries().next().value;
+              if (!oldest) break;
+              decodedBytes -=
+                oldest[1].naturalWidth * oldest[1].naturalHeight * 4;
+              decoded.delete(oldest[0]);
+            }
             return image;
           })
           .finally(() => pending.delete(key)),
@@ -68,12 +78,14 @@ async function loadFrames(args: Request, request: string, frames: number[]) {
 
 /** Table rows and timeline tiles share revision-pinned requests and decoded images. */
 export function WorkThumbnails({
+  deferred = false,
   work,
   revision,
   tiles = firstFrame,
   width = 64,
   canvas,
 }: {
+  deferred?: boolean;
   work: WorkRef;
   revision: string;
   tiles?: Tile[];
@@ -106,7 +118,7 @@ export function WorkThumbnails({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
-    if (!visible || !samples || !revision) return;
+    if (deferred || !visible || !samples || !revision) return;
     let current = true;
     // Debounce changing zoom and discard stale completions after seeking or revision changes.
     const timer = setTimeout(() => {
@@ -122,7 +134,7 @@ export function WorkThumbnails({
       current = false;
       clearTimeout(timer);
     };
-  }, [args, request, samples, visible, revision]);
+  }, [args, request, samples, visible, revision, deferred]);
   return (
     <span ref={element} aria-hidden="true" className="work-thumbnails">
       {(result?.request !== request || result.images !== null) &&

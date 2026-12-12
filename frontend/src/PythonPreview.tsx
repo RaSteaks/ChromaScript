@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { usePreviewPressure } from "./livePreview";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { call } from "./api";
 import { frameAspectStyle, Notice } from "./components";
@@ -22,12 +23,16 @@ export function PythonPreview({
   spec,
   frame,
   active,
+  moving = false,
+  revision,
   label = "Python 动画预览",
   onPresented,
 }: {
   spec: MotionSpec;
   frame: number;
   active: boolean;
+  moving?: boolean;
+  revision?: string;
   label?: string;
   onPresented?: () => void;
 }) {
@@ -35,59 +40,114 @@ export function PythonPreview({
     src: string;
     frame: number;
     recipe: string;
+    revision?: string;
   } | null>(null);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const busy = useRef(false);
-  const wanted = useRef<{ recipe: string; frame: number } | null>(null);
-  const recipe = JSON.stringify(spec);
-  const latest = useRef({ recipe, spec });
-  latest.current = { recipe, spec };
+  const picture = useRef<HTMLImageElement>(null);
+  const enqueue = useRef<((frame: number) => void) | null>(null);
+  const recipe = useMemo(() => JSON.stringify(spec), [spec]);
+  const pressure = usePreviewPressure(active && moving);
+  const target = Math.max(0, Math.min(spec.frames - 1, Math.floor(frame)));
+  const latest = useRef({ spec, target, moving, pressure });
+  latest.current = { spec, target, moving, pressure };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
-    const target = Math.max(0, Math.min(spec.frames - 1, Math.floor(frame)));
-    wanted.current = { recipe, frame: target };
+    // One pump owns one visible revision. Pointer motion replaces its pending
+    // frame without aborting the in-flight draw on every pointer event.
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const source = latest.current.spec;
+    let wanted: number | null = null;
+    let busy = false;
     const pump = async () => {
-      if (busy.current || !wanted.current) return;
-      const job = wanted.current;
-      wanted.current = null;
-      busy.current = true;
+      busy = true;
       setPending(true);
-      try {
-        // Edits are debounced by the source editor; recipe identity guards stale replies.
-        const reply = await call<FrameReply>("render_motion_frame", {
-          spec: JSON.parse(job.recipe) as MotionSpec,
-          frame: job.frame,
-        });
-        if (job.recipe === latest.current.recipe && reply.images[0]) {
+      while (wanted !== null && !signal.aborted) {
+        const frame = wanted;
+        wanted = null;
+        const started = performance.now();
+        try {
+          const reply = await call<FrameReply>(
+            "render_motion_frame",
+            { spec: source, frame },
+            signal,
+          );
+          if (signal.aborted) return;
+          const view = latest.current;
+          // Script dimensions are part of the composition. Skip obsolete
+          // requests instead of resizing the canvas under a Python script.
+          if (!view.moving && view.target !== reply.frame) continue;
+          view.pressure(performance.now() - started);
+          const png = reply.images[0];
           setImage({
-            src: `data:${reply.images[0].mime_type};base64,${reply.images[0].data}`,
-            frame: job.frame,
-            recipe: job.recipe,
+            src: `data:${png.mime_type};base64,${png.data}`,
+            frame: reply.frame,
+            recipe,
+            revision,
           });
           setError("");
+        } catch (cause) {
+          if (signal.aborted) return;
+          if (wanted === null)
+            setError(cause instanceof Error ? cause.message : String(cause));
         }
-      } catch (cause) {
-        if (job.recipe === latest.current.recipe)
-          setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        busy.current = false;
-        setPending(false);
-        if (wanted.current) void pump();
       }
+      busy = false;
+      setPending(false);
     };
-    void pump();
-  }, [recipe, frame, active, spec.frames]);
+    enqueue.current = (next) => {
+      wanted = next;
+      if (!busy) void pump();
+    };
+    return () => {
+      enqueue.current = null;
+      wanted = null;
+      controller.abort();
+    };
+  }, [active, recipe, revision]);
 
   useEffect(() => {
-    if (active && image?.recipe === recipe) onPresented?.();
-  }, [active, image?.recipe, recipe, onPresented]);
+    enqueue.current?.(target);
+  }, [active, recipe, revision, target]);
+
+  useEffect(() => {
+    const element = picture.current;
+    if (
+      !active ||
+      !onPresented ||
+      !element ||
+      !image ||
+      image.recipe !== recipe ||
+      image.revision !== revision
+    )
+      return;
+    // Identical PNG bytes do not fire a second load event. Decode the displayed
+    // element for each accepted reply, including a comment-only source edit.
+    let current = true;
+    void element.decode().then(
+      () => {
+        if (
+          current &&
+          (latest.current.moving || latest.current.target === image.frame)
+        )
+          onPresented();
+      },
+      () => {
+        if (current) setError("Python 预览图片解码失败。");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [active, image, recipe, revision, onPresented]);
 
   return (
     <div className="python-preview">
       {image ? (
         <img
+          ref={picture}
           className="viewer-image"
           alt={`${label}，第 ${image.frame} 帧`}
           src={image.src}
@@ -153,6 +213,7 @@ export function PythonWorkbenchPreview({
             spec={spec}
             frame={Math.min(frame, last)}
             active={active}
+            moving={playing}
           />
         ) : (
           <p className="panel-description">请先完善动画规格。</p>

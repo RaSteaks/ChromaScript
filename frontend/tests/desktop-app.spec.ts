@@ -525,6 +525,67 @@ async function prepareLaunch(page: Page) {
     launchPath: "/launch?code=" + code,
   });
 }
+test("missing editor chunk keeps the timeline and plain text drafts through retry", async ({
+  page,
+}) => {
+  const { wgsl } = await setup(page);
+  await insert(page, wgsl);
+  await page.route(
+    "**/assets/CodeEditor-*.js",
+    (route) => route.fulfill({ status: 404, body: "missing" }),
+    { times: 1 },
+  );
+  await stage(page, "代码");
+  const plain = page.locator(".editor-fallback textarea");
+  await expect(plain).toHaveValue(wgsl.scene.code);
+  await plain.fill("// retained source\n" + wgsl.scene.code);
+  await page.getByRole("button", { name: "重试加载" }).click();
+  await expect(page.locator(".cm-content:visible")).toContainText(
+    "// retained source",
+  );
+  await stage(page, "剪辑");
+  await expect(clips(page)).toHaveCount(1);
+  await expect(
+    page.getByRole("button", { name: "保存序列", exact: true }),
+  ).toBeEnabled();
+});
+
+test("desktop recovery switches IPC job notifications to SSE for an older daemon", async ({
+  page,
+}) => {
+  const info = {
+    nativeJobEvents: true,
+    window: { fullscreen: false, focused: true },
+  };
+  await installDesktopMock(page, { responses: { desktop_info: info } });
+  await setup(page, { browser: true });
+  await expect
+    .poll(async () =>
+      (await desktopCalls(page, "plugin:event|listen")).some(
+        (call) => call.args.event === "desktop:jobs",
+      ),
+    )
+    .toBe(true);
+  await emitDesktop(page, "desktop:service", {
+    ...ready,
+    state: "restarting",
+    phase: "health",
+  });
+  await setDesktopResponse(page, "desktop_info", {
+    ...info,
+    nativeJobEvents: false,
+  });
+  const subscribed = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/job-events") && response.status() === 200,
+  );
+  await emitDesktop(page, "desktop:service", { ...ready, restarted: true });
+  await subscribed;
+  await page.waitForResponse(
+    (response) => response.url().endsWith("/list_jobs") && response.ok(),
+  );
+});
+
 test("desktop service outage keeps drafts and restores the session", async ({
   page,
 }) => {

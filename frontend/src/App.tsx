@@ -34,8 +34,8 @@ import {
   RefreshCw,
   Save,
 } from "lucide-react";
-import { artifactUrl, call, connect } from "./api";
-import { observeJobs } from "./jobEvents";
+import { artifactUrl, call, connect, operationCatalogue } from "./api";
+import { observeJobs, reconnectJobs } from "./jobEvents";
 import { loadProjects } from "./projects";
 import {
   WorkspaceLibrary,
@@ -47,7 +47,7 @@ import {
   type MotionWorkbenchHandle,
   type MotionSession,
 } from "./MotionWorkbench";
-import { CodeEditor } from "./CodeEditor";
+import { CodeEditor } from "./LazyCodeEditor";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
 import { SoundWorkspace } from "./SoundWorkspace";
@@ -437,54 +437,55 @@ export default function App() {
     [],
   );
 
-  const boot = useCallback(async () => {
-    await connect();
-    const [c, p, t, o] = await Promise.allSettled([
-      call<Capability>("get_capabilities"),
-      loadProjects(),
-      call<{ templates: Template[] }>("list_templates"),
-      fetch("/api/operations").then((r) => r.json()) as Promise<{
-        operations: Operation[];
-      }>,
-    ]);
-    return { c, p, t, o };
-  }, []);
-
   useEffect(() => {
-    let stopped = false;
-    boot()
-      .then(({ c, p, t, o }) => {
-        if (stopped) return;
-        // A renderer discovery failure must not hide projects owned by the shared library.
-        const failures: string[] = [];
-        if (c.status === "fulfilled") setCaps(c.value);
-        else failures.push(errorText(c.reason));
-        if (p.status === "fulfilled") {
-          setProjects(p.value.items);
-          setProjectId(
-            (old) =>
-              old || p.value.items.find((item) => !item.archived)?.id || "",
-          );
-        } else failures.push(errorText(p.reason));
-        if (t.status === "fulfilled") setTemplates(t.value.templates);
-        else failures.push(errorText(t.reason));
-        if (o.status === "fulfilled") {
-          setOperations(o.value.operations);
-          setToolName((old) => old || o.value.operations[0]?.name || "");
-        } else failures.push(errorText(o.reason));
-        setError(failures.join(" "));
-        setOffline(p.status === "rejected");
-      })
-      .catch((e) => {
-        if (!stopped) {
-          setOffline(true);
-          setError(errorText(e));
-        }
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const boot = async () => {
+      // Retry and service recovery establish the new session before bumping
+      // the epoch. Do not exchange its credentials a second time.
+      if (connectionEpoch === 0) await connect(signal);
+      // Projects can open while GPU/codec discovery is still running. A new
+      // session cancels stale reads without replacing an editor's live draft.
+      const projects = loadProjects(signal).then((page) => {
+        if (signal.aborted) return;
+        setProjects(page.items);
+        setProjectId((old) => old || page.items.find((item) => !item.archived)?.id || "");
+        setOffline(false);
       });
-    return () => {
-      stopped = true;
+      const templates = call<{ templates: Template[] }>("list_templates", {}, signal)
+        .then((reply) => {
+          if (!signal.aborted) setTemplates(reply.templates);
+        });
+      const capabilities = call<Capability>("get_capabilities", {}, signal)
+        .then((reply) => {
+          if (!signal.aborted) setCaps(reply);
+          return reply.operations;
+        });
+      // Current services include the complete catalogue. Keep the independent
+      // route for older daemons or a failed renderer probe.
+      const operations = capabilities.then(
+        (list) => list ?? operationCatalogue(signal),
+        () => operationCatalogue(signal),
+      ).then((list) => {
+        if (signal.aborted) return;
+        setOperations(list);
+        setToolName((old) => old || list[0]?.name || "");
+      });
+      const results = await Promise.allSettled([projects, templates, capabilities, operations]);
+      if (signal.aborted) return;
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [errorText(result.reason)] : [],
+      );
+      if (failures.length) setError(failures.join(" "));
+      if (results[0].status === "rejected") setOffline(true);
     };
-  }, [boot, connectionEpoch]);
+    void boot().catch((error: unknown) => {
+      if (signal.aborted) return;
+      setOffline(true);
+      setError(errorText(error));
+    });
+    return () => controller.abort();
+  }, [connectionEpoch]);
 
   useEffect(() => {
     // Each project starts with its first WGSL scene, or a fresh opportunity
@@ -1201,6 +1202,7 @@ export default function App() {
     setNotice((old) => ({ ...next, n: (old?.n ?? 0) + 1 })),
   );
   function refreshConnection() {
+    reconnectJobs();
     setOffline(false);
     setConnectionEpoch((old) => old + 1);
     motionEditor.current?.refresh();
@@ -1785,7 +1787,7 @@ export default function App() {
                           {liveEnabled && live.reply ? (
                             <img
                               className="live-preview-image"
-                              src={`data:image/png;base64,${live.reply.images[0].data}`}
+                              src={live.reply.src}
                               alt={draft.name + "的低精度实时 sRGB 预览"}
                             />
                           ) : liveEnabled ? (
@@ -1877,7 +1879,7 @@ export default function App() {
                             </span>
                             <span className="mono">
                               {live.reply
-                                ? `${live.reply.images[0].width} × ${live.reply.images[0].height} · 1 样本 · 帧 ${live.reply.frame}`
+                                ? `${live.reply.width} × ${live.reply.height} · 1 样本 · 帧 ${live.reply.frame}`
                                 : "最高 1280 × 720（竖屏旋转）· 1 样本"}
                             </span>
                           </div>

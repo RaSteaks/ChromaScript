@@ -903,13 +903,15 @@ class MotionOperations:
         return self.update_motion_scene(scene_id, upgraded, expected_revision_id)
 
     @operation(
-        "Compile an unsaved HDR/SDR scene into a network-disabled sandbox preview, without saving or submitting a job."
+        "Compile an unsaved HDR/SDR scene into a network-disabled sandbox preview, without saving or submitting a job.",
+        serialized=False,
     )
     def compile_motion_preview(self, spec: MotionSpec, hdr_preview: StrictBool = False) -> dict[str, Any]:
         # Changing the compiler/bridge cannot resurrect cached HTML from an older runtime.
         if spec.engine == "python-float-v1":
             raise ChromaError("motion_preview", "Python 动画请调用 render_motion_frame 获取后端 PNG 预览。")
-        result = compile_preview(canonical(spec.model_dump()), motion_identity()["renderer_sha256"], hdr_preview)
+        source = canonical(spec.model_dump())
+        result = compile_preview(source, motion_identity()["renderer_sha256"], hdr_preview)
         # Cached compilation gets a fresh bridge identity on every mount, so retry
         # cannot collide with the still-mounted previous successful picture.
         channel = identifier()
@@ -917,7 +919,7 @@ class MotionOperations:
             **result,
             "html": result["html"].replace(result["channel"], channel),
             "channel": channel,
-            "source_sha256": hashlib.sha256(canonical(spec.model_dump()).encode()).hexdigest(),
+            "source_sha256": hashlib.sha256(source.encode()).hexdigest(),
             "transient": True,
         }
 
@@ -936,7 +938,8 @@ class MotionOperations:
                 "output_duration": plan.settings(settings).duration}
 
     @operation(
-        "Render one unsaved HDR/SDR frame to a transient sRGB PNG for model inspection. Authoring previews include original ACEScg statistics for HDR sources; optional output selects a delivery frame with final temporal/spatial sampling before codec compression. SDR sources retain screenshot precision."
+        "Render one unsaved HDR/SDR frame to a transient sRGB PNG for model inspection. Authoring previews include original ACEScg statistics for HDR sources; optional output selects a delivery frame with final temporal/spatial sampling before codec compression. SDR sources retain screenshot precision.",
+        serialized=False,
     )
     def render_motion_frame(self, spec: MotionSpec, frame: int = 0, output: MotionOutput | None = None) -> dict[str, Any]:
         if output is not None:
@@ -946,10 +949,9 @@ class MotionOperations:
         import base64
         import tempfile
 
-        from .color import transform
-        from .images import write_image
         from .motion_color import decode_float_frame
         from .motion_render import render_float_frames
+        from .preview import preview_png
 
         if not 0 <= frame < spec.frames:
             raise ChromaError("frame_bounds", "帧索引超出动画范围。")
@@ -968,8 +970,9 @@ class MotionOperations:
 
             def accept(index: int, path: Path) -> None:
                 pixels = decode_float_frame(path.read_bytes(), width, height, source=spec.source_color_space)
-                png = root / "preview.png"
-                write_image(png, transform(pixels, "sRGB"), space="sRGB", depth=8)
+                # Encode the display copy in memory. Scene statistics below
+                # continue to describe the unmodified, extended ACEScg values.
+                png = preview_png(pixels)
                 result.update(
                     frame=index,
                     source_color_space=spec.source_color_space,
@@ -980,7 +983,7 @@ class MotionOperations:
                     high_rgb_values=int((pixels[..., :3] > 1).sum()),
                     images=[
                         {
-                            "data": base64.b64encode(png.read_bytes()).decode(),
+                            "data": base64.b64encode(png).decode("ascii"),
                             "mime_type": "image/png",
                             "width": width,
                             "height": height,

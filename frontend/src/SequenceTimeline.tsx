@@ -76,6 +76,7 @@ export function SequenceTimeline({
   snapping,
   selection,
   marks,
+  scrubbing,
   onSeek,
   onZoom,
   onSelect,
@@ -100,7 +101,8 @@ export function SequenceTimeline({
   snapping: boolean;
   selection: Selection;
   marks: { in: number | null; out: number | null };
-  onSeek: (frame: number) => void;
+  scrubbing: boolean;
+  onSeek: (frame: number, dragging: boolean) => void;
   onZoom: (zoom: number) => void;
   onSelect: (selection: Selection) => void;
   /** Live update while dragging; not recorded in undo history. */
@@ -253,19 +255,46 @@ export function SequenceTimeline({
   }, [zoom, playhead]);
 
   /* ---------------------------------------------------------- scrubbing */
-  const scrub = (event: ReactPointerEvent) => {
-    if (event.button !== 0) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    onSeek(frameAt(event.clientX));
-    const move = (e: PointerEvent) => onSeek(frameAt(e.clientX));
-    const up = () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
+  const scrubSession = useRef<AbortController | null>(null);
+  useEffect(() => () => scrubSession.current?.abort(), []);
+  const scrub = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    scrubSession.current?.abort();
+    const session = new AbortController();
+    scrubSession.current = session;
+    const signal = session.signal;
+    const pointer = event.pointerId;
+    event.currentTarget.setPointerCapture(pointer);
+    let x = event.clientX;
+    let pending = 0;
+    onSeek(frameAt(x), true);
+    // Keep the most recent coordinate, not a queue of pointer events. Release
+    // must also commit a sample that arrived between display refreshes.
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      x = e.clientX;
+      if (!pending) pending = requestAnimationFrame(() => {
+        pending = 0;
+        onSeek(frameAt(x), true);
+      });
     };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
+    const finish = () => {
+      session.abort();
+      scrubSession.current = null;
+      if (scroller.current) onSeek(frameAt(x), false);
+    };
+    const up = (e: PointerEvent) => {
+      if (e.pointerId !== pointer) return;
+      if (e.type === "pointerup") x = e.clientX;
+      finish();
+    };
+    signal.addEventListener("abort", () => cancelAnimationFrame(pending));
+    window.addEventListener("pointermove", move, { signal });
+    window.addEventListener("pointerup", up, { signal });
+    window.addEventListener("pointercancel", up, { signal });
+    event.currentTarget.addEventListener("lostpointercapture", up, { signal });
+    window.addEventListener("blur", finish, { signal });
+    document.addEventListener("visibilitychange", finish, { signal });
   };
 
   /* -------------------------------------------------------- clip gestures */
@@ -628,6 +657,7 @@ export function SequenceTimeline({
                         />
                         {tiles.length > 0 && (
                           <WorkThumbnails
+                            deferred={scrubbing}
                             work={clip.work}
                             revision={summary.revision_id}
                             canvas={canvas}

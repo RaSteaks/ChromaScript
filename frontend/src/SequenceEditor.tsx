@@ -225,6 +225,7 @@ export function SequenceEditor({
     rate: sequence.fps,
   });
   const [speed, setSpeed] = useState(0); // 0 = stopped; ±1/2/4/8 shuttle (J/K/L)
+  const [scrubbing, setScrubbing] = useState(false);
   const [markPositions, setMarkPositions] = useState<{
     in: FramePosition | null;
     out: FramePosition | null;
@@ -256,13 +257,19 @@ export function SequenceEditor({
     }),
     [markPositions, rate],
   );
-  const sequenceDirty =
-    !!saved &&
-    ((saved.revision_id === "0" && formatChosen) ||
-      JSON.stringify(sequence) !== JSON.stringify(saved.sequence));
-  const audioDirty =
-    JSON.stringify(savedAudio(audio)) !==
-    JSON.stringify(savedAudio(audioSaved.clips));
+  // Playback changes the cursor, not the draft. Serializing every clip and
+  // audio envelope belongs on the edit path, outside the frame clock.
+  const sequenceDirty = useMemo(
+    () =>
+      !!saved &&
+      ((saved.revision_id === "0" && formatChosen) ||
+        JSON.stringify(sequence) !== JSON.stringify(saved.sequence)),
+    [saved, formatChosen, sequence],
+  );
+  const audioDirty = useMemo(
+    () => JSON.stringify(savedAudio(audio)) !== JSON.stringify(savedAudio(audioSaved.clips)),
+    [audio, audioSaved.clips],
+  );
   const dirty = sequenceDirty || audioDirty;
   useEffect(() => onDirty?.(dirty), [dirty, onDirty]);
   const duration = useMemo(
@@ -270,6 +277,17 @@ export function SequenceEditor({
     [sequence, audio, assets],
   );
   const playing = speed !== 0;
+  useEffect(() => {
+    const stop = () => {
+      if (!active || document.hidden) {
+        setSpeed(0);
+        setScrubbing(false);
+      }
+    };
+    stop();
+    document.addEventListener("visibilitychange", stop);
+    return () => document.removeEventListener("visibilitychange", stop);
+  }, [active]);
   const previewTrack = useMemo(
     () => ({ timeline: { clips: audio }, assets }),
     [audio, assets],
@@ -1343,7 +1361,8 @@ export function SequenceEditor({
             sequence={sequence}
             works={works}
             playhead={playhead}
-            playing={speed === 1}
+            playing={playing}
+            scrubbing={scrubbing}
             active={active}
           />
           <div className="transport" role="group" aria-label="播放控制">
@@ -1547,9 +1566,13 @@ export function SequenceEditor({
         snapping={snapping}
         selection={selection}
         marks={marks}
-        onSeek={(f) => {
+        scrubbing={scrubbing}
+        onSeek={(f, dragging) => {
           setSpeed(0);
-          seek(f);
+          setScrubbing(dragging);
+          // Reposition the audio device once, after the final pointer sample.
+          if (dragging) setPlayhead(f);
+          else seek(f);
         }}
         onZoom={setZoom}
         onSelect={setSelection}

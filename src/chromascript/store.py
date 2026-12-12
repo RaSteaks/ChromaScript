@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import fcntl
+import heapq
 import json
 import logging
 import sqlite3
+import time
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -14,6 +19,39 @@ from uuid import uuid4
 import httpx
 
 from .errors import ChromaError
+
+# Partial indexes keep the hot queue and history scans off scene and snapshot
+# blobs. SQLite stores rowid last, preserving the original insertion order.
+JOB_TIME = (
+    "coalesce(json_extract(data,'$.created_at'),json_extract(data,'$.updated_at'),"
+    "json_extract(data,'$.checked_at'),'')"
+)
+ACTIVE_JOBS = "json_extract(data,'$.status') IN ('queued','running')"
+JOB_INDEXES = f"""
+CREATE INDEX IF NOT EXISTS jobs_by_row ON records(kind) WHERE kind='job';
+CREATE INDEX IF NOT EXISTS jobs_by_project ON records(json_extract(data,'$.project_id')) WHERE kind='job';
+CREATE INDEX IF NOT EXISTS active_jobs ON records(kind) WHERE kind='job' AND {ACTIVE_JOBS};
+CREATE INDEX IF NOT EXISTS active_job_ids ON records(kind,id) WHERE kind='job' AND {ACTIVE_JOBS};
+CREATE INDEX IF NOT EXISTS artifacts_by_row ON records(kind) WHERE kind='artifact';
+CREATE INDEX IF NOT EXISTS artifacts_by_project ON records(json_extract(data,'$.project_id')) WHERE kind='artifact';
+CREATE INDEX IF NOT EXISTS artifacts_by_job ON records(json_extract(data,'$.job_id')) WHERE kind='artifact';
+"""
+PROJECT_JOB_INDEXES = JOB_INDEXES + f"""
+CREATE INDEX IF NOT EXISTS jobs_by_time ON records({JOB_TIME}) WHERE kind='job';
+CREATE INDEX IF NOT EXISTS artifacts_by_time ON records({JOB_TIME}) WHERE kind='artifact';
+"""
+
+# The Dock needs a label, not the full settings, presets or artifacts.
+JOB_SUMMARY = """json_object('id',id,'project_id',json_extract(data,'$.project_id'),
+    'status',json_extract(data,'$.status'),'kind',json_extract(data,'$.kind'),
+    'progress',json_extract(data,'$.progress'),'scene_id',json_extract(data,'$.scene_id'),
+    'export_path',json_extract(data,'$.export_path'),
+    'name',coalesce(json_extract(data,'$.name'),CASE WHEN json_extract(data,'$.export_path')
+        IS NULL THEN json_extract(data,'$.outputs[0].name') END))"""
+
+
+def record_time(record: dict[str, Any]) -> str:
+    return str(record.get("created_at", record.get("updated_at", record.get("checked_at", ""))))
 
 
 def now() -> str:
@@ -36,11 +74,14 @@ class Store:
         self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / "state.sqlite3"
         self.on_job_change: Callable[[dict[str, Any]], None] | None = None
+        self.preview_busy_until = 0.0
+        self._last_progress: tuple[str, float] | None = None
         with self.connect() as connection:
             connection.execute("PRAGMA journal_mode=WAL")
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id))"
             )
+            connection.executescript(JOB_INDEXES)
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS requests (key TEXT PRIMARY KEY, hash TEXT NOT NULL, job_id TEXT NOT NULL)"
             )
@@ -101,8 +142,43 @@ class Store:
     def connect(self, project_id: str | None = None) -> sqlite3.Connection:
         if project_id is not None and self.partitioned:
             from .project_storage import connect_project
-            return connect_project(self, project_id)
+            return connect_project(self, project_id, self.project_directory(project_id))
         return sqlite3.connect(self.path, timeout=30)
+
+    def _sources(
+        self, project_id: str | None = None, *, include_workspace: bool = False
+    ) -> Iterator[tuple[str, Path]]:
+        from .project_storage import project_dirs
+
+        # Discover once per scan. Filtered catalogues include legacy records and
+        # skip offline folders, whereas a direct project read reports offline.
+        if project_id is not None and not include_workspace and self.partitioned:
+            yield project_id, self.project_directory(project_id)
+            return
+        directories = project_dirs(self) if self.partitioned else {}
+        yield "", self.root
+        for pid, directory in directories.items():
+            if project_id is None or pid == project_id:
+                yield pid, directory
+
+    @contextmanager
+    def _existing_database(self, owner: str, directory: Path) -> Iterator[sqlite3.Connection]:
+        from .project_storage import connect_project
+
+        if owner:
+            with connect_project(self, owner, directory) as db:
+                yield db
+            return
+        with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True, timeout=30)) as db, db:
+            yield db
+
+    def scan_databases(
+        self, project_id: str | None = None, *, include_workspace: bool = False
+    ) -> Iterator[tuple[str | None, sqlite3.Connection]]:
+        """Visit existing databases once, retaining the directory map only for this scan."""
+        for owner, directory in self._sources(project_id, include_workspace=include_workspace):
+            with self._existing_database(owner, directory) as db:
+                yield owner or None, db
 
     def database_owners(self) -> list[str | None]:
         if not self.partitioned:
@@ -213,7 +289,7 @@ class Store:
             with self.connect(owner) as connection:
                 pending = connection.execute(
                     "SELECT r.data, n.token FROM job_notifications n "
-                    "JOIN records r ON r.kind='job' AND r.id=n.job_id LIMIT 128"
+                    "CROSS JOIN records r ON r.kind='job' AND r.id=n.job_id LIMIT 128"
                 ).fetchall()
             for data, token in pending:
                 self.notify_job(json.loads(data), token)
@@ -225,6 +301,15 @@ class Store:
             self.on_job_change(job)
             self._ack_job_change(job["id"], notification)
             return
+        # Several tile callbacks may commit before the editor can repaint.
+        # The outbox retains the newest version even if this worker exits.
+        # Never delay queued, completed, cancelled or failed notifications.
+        if job.get("status") == "running":
+            stamp = time.monotonic()
+            last = self._last_progress
+            if last and last[0] == job["id"] and stamp - last[1] < 0.1:
+                return
+            self._last_progress = (job["id"], stamp)
         try:
             info = json.loads((self.root / "server.json").read_text())
         except (OSError, ValueError):
@@ -243,6 +328,10 @@ class Store:
                 trust_env=False,
             )
             response.raise_for_status()
+            # Missing/expired feedback lets detached workers run at full speed.
+            self.preview_busy_until = (
+                time.monotonic() + 0.5 if response.headers.get("X-Preview-Busy") == "1" else 0.0
+            )
             self._ack_job_change(job["id"], notification)
         except (httpx.HTTPError, KeyError) as exc:
             logging.getLogger(__name__).warning("Job notification unavailable: %s", type(exc).__name__)
@@ -255,6 +344,163 @@ class Store:
                 "DELETE FROM job_notifications WHERE job_id=? AND token=?", (job_id, token)
             )
 
+    def dispatch_candidates(self) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+        """Check every live worker but materialize only the oldest queued job per database."""
+        partitioned = self.partitioned
+        order = f"{JOB_TIME}, rowid" if partitioned else "rowid"
+        # Keep the partial-index predicate explicit even for one status: the
+        # SQLite planner cannot infer it from an equality on the JSON field.
+        query = (
+            f"SELECT data FROM records WHERE kind='job' AND {ACTIVE_JOBS} "
+            "AND json_extract(data,'$.status')=?"
+        )
+        running: list[dict[str, Any]] = []
+        oldest = None
+        for _, db in self.scan_databases():
+            db.execute("BEGIN")
+            running.extend(json.loads(row[0]) for row in db.execute(query, ("running",)))
+            row = db.execute(f"{query} ORDER BY {order} LIMIT 1", ("queued",)).fetchone()
+            if row:
+                candidate = json.loads(row[0])
+                # Reversing the former stable newest-first list chose the last
+                # database on ties, and the lowest rowid inside that database.
+                if oldest is None or record_time(candidate) <= record_time(oldest):
+                    oldest = candidate
+        return running, oldest
+
+    def job_page(
+        self, project_id: str | None, kind: str | None, limit: int, offset: int,
+        *, summary: bool, active_only: bool, job_ids: list[str] | None,
+    ) -> dict[str, Any]:
+        where = "kind='job'"
+        args: list[str] = []
+        if project_id is not None:
+            where += " AND json_extract(data,'$.project_id')=?"
+            args.append(project_id)
+        if kind is not None:
+            where += " AND json_extract(data,'$.kind')=?"
+            args.append(kind)
+        if active_only:
+            where += f" AND {ACTIVE_JOBS}"
+        if job_ids is not None:
+            where += f" AND id IN ({','.join('?' for _ in job_ids)})"
+            args.extend(job_ids)
+        fields = JOB_SUMMARY if summary else "data"
+        return self._record_page(
+            project_id, where, args, fields, limit, offset,
+            time_index=None if active_only or job_ids is not None else "jobs_by_time",
+        )
+
+    def job_summaries(
+        self, cursor: tuple[str, str] | None, limit: int, active_only: bool
+    ) -> dict[str, Any]:
+        # Immutable owner/job IDs keep a disappearing active row from shifting
+        # the next page. No repeated COUNT or timestamp merge on desktop sync.
+        start_owner, start_id = cursor or ("", "")
+        where = "kind='job' AND id>?"
+        if active_only:
+            where += f" AND {ACTIVE_JOBS}"
+        items: list[dict[str, Any]] = []
+        last_owner = ""
+        for owner, directory in sorted(self._sources()):
+            if owner < start_owner:
+                continue
+            after = start_id if owner == start_owner else ""
+            with self._existing_database(owner, directory) as db:
+                rows = db.execute(
+                    f"SELECT {JOB_SUMMARY} FROM records WHERE {where} ORDER BY id LIMIT ?",
+                    (after, limit + 1 - len(items)),
+                )
+                for (data,) in rows:
+                    if len(items) == limit:
+                        return {"items": items, "next_cursor": [last_owner, items[-1]["id"]]}
+                    items.append(json.loads(data))
+                    last_owner = owner
+        return {"items": items, "next_cursor": None}
+
+    def artifact_page(
+        self, project_id: str | None, job_id: str | None, limit: int, offset: int
+    ) -> dict[str, Any]:
+        where = "kind='artifact'"
+        args = []
+        if project_id is not None:
+            where += " AND json_extract(data,'$.project_id')=?"
+            args.append(project_id)
+        if job_id is not None:
+            where += " AND json_extract(data,'$.job_id')=?"
+            args.append(job_id)
+        return self._record_page(
+            project_id, where, args, "data", limit, offset,
+            time_index="artifacts_by_time" if job_id is None else None,
+        )
+
+    def _record_page(
+        self, project_id: str | None, where: str, args: list[str], fields: str,
+        limit: int, offset: int, *, time_index: str | None,
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= 200 or offset < 0:
+            raise ChromaError("pagination", "limit must be 1..200 and offset non-negative")
+        partitioned = self.partitioned
+        order = f"{JOB_TIME} DESC, rowid DESC" if partitioned else "rowid DESC"
+        total = 0
+        items: list[dict[str, Any]] = []
+        # Each cursor must retain its snapshot until the selected payloads are read.
+        with ExitStack() as snapshots:
+            sources: list[tuple[sqlite3.Connection, str]] = []
+            for owner, directory in self._sources(project_id, include_workspace=True):
+                with ExitStack() as candidate:
+                    db = candidate.enter_context(self._existing_database(owner, directory))
+                    db.execute("BEGIN")
+                    count = db.execute(f"SELECT count(*) FROM records WHERE {where}", args).fetchone()[0]
+                    if not count:
+                        continue
+                    total += count
+                    snapshots.enter_context(candidate.pop_all())
+                    # A project already owns its rows. The timestamp index avoids
+                    # sorting a whole project when SQLite prefers the owner index.
+                    table = f"records INDEXED BY {time_index}" if owner and time_index else "records"
+                    sources.append((db, table))
+
+            if offset < total and len(sources) == 1:
+                db, table = sources[0]
+                rows = db.execute(
+                    f"SELECT {fields} FROM {table} WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                    (*args, limit, offset),
+                )
+                items = [json.loads(data) for (data,) in rows]
+            elif offset < total:
+                # Merge only index keys, one lookahead per matching database.
+                # Equal times keep source order and each source's descending rowid.
+                streams = [
+                    db.execute(
+                        f"SELECT {JOB_TIME}, rowid, ? FROM {table} WHERE {where} ORDER BY {order}",
+                        (index, *args),
+                    )
+                    for index, (db, table) in enumerate(sources)
+                ]
+                merged = heapq.merge(*streams, key=lambda row: row[0], reverse=True)
+                for _, rowid, index in islice(merged, offset, min(total, offset + limit)):
+                    db = sources[index][0]
+                    row = db.execute(f"SELECT {fields} FROM records WHERE rowid=?", (rowid,)).fetchone()
+                    items.append(json.loads(row[0]))
+                # heapq.merge can delegate to a cursor. Finish its lifetime while
+                # the database snapshots are still open.
+                del merged
+        return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+    def job_artifacts(self, job_id: str) -> list[dict[str, Any]]:
+        values = [
+            json.loads(row[0])
+            for _, db in self.scan_databases()
+            for row in db.execute(
+                "SELECT data FROM records WHERE kind='artifact' AND json_extract(data,'$.job_id')=? ORDER BY rowid DESC",
+                (job_id,),
+            )
+        ]
+        if self.partitioned:
+            values.sort(key=record_time, reverse=True)
+        return values
+
     def list(self, kind: str) -> list[dict[str, Any]]:
         values: list[dict[str, Any]] = []
         for owner in self.database_owners():
@@ -262,7 +508,7 @@ class Store:
                 rows = connection.execute('SELECT data FROM records WHERE kind=? ORDER BY rowid DESC', (kind,)).fetchall()
             values.extend(json.loads(row[0]) for row in rows)
         if self.partitioned:
-            values.sort(key=lambda v: v.get('created_at', v.get('updated_at', v.get('checked_at', ''))), reverse=True)
+            values.sort(key=record_time, reverse=True)
             if kind == 'evidence':
                 # A configuration hash can occur in multiple portable projects.
                 # Keep each local proof, but expose the newest proof in the shared catalogue.

@@ -116,7 +116,7 @@ mod tests {
                 .map(|status| {
                     serde_json::from_value(json!({
                         "id": "fixture", "status": status, "kind": "frame",
-                        "progress": 0.0, "scene_id": "fixture",
+                        "progress": 0.0, "scene_id": "fixture", "project_id": "fixture",
                     }))
                     .unwrap()
                 })

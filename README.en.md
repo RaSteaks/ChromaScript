@@ -67,6 +67,14 @@ Open `ChromaScript.app` on an Apple silicon Mac. The app includes Python, Node, 
 
 The app recognizes existing workspaces and asks before initializing an ordinary folder. If it finds a conflicting file such as an unrelated `server.json` or `state.sqlite3`, choose another directory. A running CLI service without editor assets can keep serving CLI and MCP clients. The launch screen offers to replace it with the bundled service.
 
+While scrubbing, the playhead follows the pointer. WGSL previews can lower their display resolution and return to the exact source frame at standard preview quality on release. Python animations keep their script canvas dimensions. During sustained contention, supported exports can briefly yield between frames. Delivery resolution, sampling, frame rate and color settings stay unchanged.
+
+The desktop editor and Dock share job events and reconcile after reconnection. Each reconnection selects native notifications or the local event stream again. If the code editor fails to load, continue editing in plain text and retry in place.
+
+`list_job_summaries` scans summaries in database and job ID order. Omit `cursor` initially, then pass `next_cursor` unchanged until it is `null`. Use `active_only=true` to return queued and running jobs only. Older services retain the original query path. `list_jobs` accepts optional `summary`, `active_only` and `job_ids` and still returns full jobs by default. `render_live_preview` accepts an optional `quality` of `standard`, `reduced` or `draft`. A `busy` hint from `report_preview_activity` expires after one second.
+
+Finish active exports before changing the renderer runtime or keep the matching app available. Rebuilding preserves the previous same-named app and disk image in `build/previous/`.
+
 Run `scripts/build-app.sh` at the repository root to build the macOS arm64 app. The script outputs `build/ChromaScript.app` and a DMG in the same directory. Move the app to its intended location, then choose **帮助 → 安装命令行工具…** (Help → Install Command Line Tool) to create `~/.local/bin/chromascript`. Add `~/.local/bin` to PATH and run `chromascript call check_environment` to see the resolved tool paths and their sources.
 
 **帮助 → 拷贝 MCP 配置** (Help → Copy MCP Configuration) copies a configuration for the current installation. With the CLI installed, the configuration looks like the example below. Replace the example username with your macOS username.

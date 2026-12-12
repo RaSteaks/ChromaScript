@@ -26,6 +26,7 @@ from .frame_manifest import FrameManifest
 from .gpu import Renderer
 from .images import file_hash, read_image, resize_srgb, write_image
 from .models import Artifact, DeliveryPreset, RenderSettings, SceneSpec
+from .preview import PreviewPacer
 from .store import Store, canonical, now
 from .subtitles import write_subtitles
 
@@ -168,6 +169,7 @@ def run(root: Path, job_id: str) -> None:
         cache.mkdir(parents=True, exist_ok=True)
         manifest_path = cache.parent / "manifest.json"
         manifest = FrameManifest(manifest_path)
+        pacer = PreviewPacer()
         for index, frame_index in enumerate(frame_indices):
             path = cache / f"{frame_index:08d}.exr"
             entry = manifest.frames.get(str(frame_index))
@@ -189,6 +191,9 @@ def run(root: Path, job_id: str) -> None:
                 )
                 manifest.record(frame_index, saved)
             progress("rendering", 0.5 * (index + 1) / len(frame_indices), index + 1)
+            # Only yield after the frame and its recovery record are complete.
+            if not reusable and index + 1 < len(frame_indices):
+                pacer.between_frames(store.preview_busy_until)
         manifest.finish()
         render_seconds = time.monotonic() - start
         selected = (

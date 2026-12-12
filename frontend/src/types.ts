@@ -210,6 +210,7 @@ export type Artifact = {
   relative_path: string;
 };
 export type Capability = {
+  operations?: Operation[];
   version: string;
   workspace: string;
   executable: string;

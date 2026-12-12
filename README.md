@@ -67,6 +67,14 @@ flowchart LR
 
 App 会识别已有工作区，在普通文件夹内创建工作区前会请求确认。如果目录中已有其他应用的 `server.json` 或 `state.sqlite3` 等同名文件，请选择其他目录。缺少编辑器网页的服务仍可供 CLI 和 MCP 使用，也可在启动页选择切换到内置服务。
 
+时间线拖动时，播放头跟随指针。WGSL 预览可自动缩小显示副本，松手后恢复标准预览并显示目标源帧。Python 动画保留传给脚本的画布尺寸。遇到持续卡顿，支持的交付任务可在帧间短暂让出资源。正式交付的分辨率、采样、帧率和色彩设置保持不变。
+
+桌面端与 Dock 共享任务事件，断线后重新核对状态。服务重连时会重新选择桌面通知或本机事件流。代码编辑器载入失败时可继续编辑纯文本并原地重试。
+
+`list_job_summaries` 按工作库和任务 ID 顺序读取任务摘要。首次省略 `cursor`，后续原样传回 `next_cursor`，直到返回 `null`。可设 `active_only=true` 只读取排队或运行中的任务。旧服务仍可使用原有查询方式。`list_jobs` 可选 `summary`、`active_only` 和 `job_ids`，默认仍返回完整任务。`render_live_preview` 可选 `quality`（`standard`、`reduced`、`draft`）。`report_preview_activity` 的 `busy` 提示一秒后自动失效。
+
+升级渲染运行时前请让在途交付完成，或保留匹配的旧版应用。重新打包时，上一份同名应用和磁盘映像保留在 `build/previous/`。
+
 在源码仓库根目录运行 `scripts/build-app.sh` 构建 macOS arm64 版本，产物位于 `build/ChromaScript.app` 和同目录的 DMG。将 App 放到预期的安装位置后，可在「帮助 → 安装命令行工具」创建 `~/.local/bin/chromascript`。将 `~/.local/bin` 加入 PATH 后，运行 `chromascript call check_environment` 可查看实际工具路径及其来源。
 
 「帮助 → 拷贝 MCP 配置」会复制适用于当前安装位置的配置。已安装 CLI 时，配置如下。将示例中的用户名换成本机用户名。
