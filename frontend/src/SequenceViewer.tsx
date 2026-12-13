@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { call } from "./api";
 import { Button, Notice, type PreviewPanelHandle } from "./components";
@@ -9,7 +9,7 @@ import { Info } from "lucide-react";
 import { engineClass, engineLabel } from "./SequenceTimeline";
 import {
   clipAt,
-  clipEnd,
+  trackClipAt,
   workKey,
   type SequenceSpec,
   type WorkSummary,
@@ -17,6 +17,10 @@ import {
 import type { MotionSpec, Scene } from "./types";
 
 type Loaded = { revision: string; spec: Scene | MotionSpec };
+
+// Keep a short backward seek cheap without retaining every visited source
+// graph (which can include embedded model data) until the project closes.
+const MAX_CACHED_WORKS = 4;
 
 /**
  * Program monitor. Shows the top-most enabled clip under the playhead through
@@ -51,48 +55,81 @@ export function SequenceViewer({
   // Pin source selection to cuts. Advancing one frame need not prefetch
   // or walk the clip list again while the same clip stays visible.
   const currentClip = hit?.clip;
-  const trackIndex = hit?.track;
+  const upcoming = hit?.next;
   const mounted = useMemo(() => {
-    if (!currentClip || trackIndex === undefined) return [];
-    const clips = sequence.tracks[trackIndex].clips;
-    const upcoming = clips.find((c) => c.start_frame >= clipEnd(currentClip));
+    if (!currentClip) return [];
     return upcoming && workKey(upcoming.work) !== workKey(currentClip.work)
       ? [currentClip, upcoming]
       : [currentClip];
-  }, [currentClip, trackIndex, sequence]);
+  }, [currentClip, upcoming]);
 
   const [cache, setCache] = useState<Record<string, Loaded>>({});
   // Match the frozen compositor: every instance of a work uses the sequence
   // canvas/clock and the longest source range needed by any enabled instance.
-  const motionSpecs = useMemo(() => {
-    const specs = new Map<string, MotionSpec>();
+  const sourceEnds = useMemo(() => {
+    const ends = new Map<string, number>();
     for (const track of sequence.tracks) {
       if (!track.enabled) continue;
       for (const clip of track.clips) {
         if (clip.work.kind !== "motion_scene") continue;
         const key = workKey(clip.work);
-        const entry = cache[key];
-        if (!entry) continue;
-        const spec = specs.get(key) ?? {
-          ...(entry.spec as MotionSpec),
-          width: sequence.width,
-          height: sequence.height,
-          fps: sequence.fps,
-        };
-        spec.frames = Math.max(
-          spec.frames,
-          clip.source_start_frame + clip.duration_frames,
+        ends.set(
+          key,
+          Math.max(
+            ends.get(key) ?? 0,
+            clip.source_start_frame + clip.duration_frames,
+          ),
         );
-        specs.set(key, spec);
       }
     }
-    return specs;
-  }, [cache, sequence]);
+    return ends;
+  }, [sequence.tracks]);
   const [errors, setErrors] = useState<
     Record<string, { revision: string; message: string } | undefined>
   >({});
-  const loading = useRef(new Set<string>());
+  const clearError = useCallback((key: string) => {
+    setErrors((previous) => {
+      if (!previous[key]) return previous;
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+  }, []);
+  const loading = useRef(
+    new Map<string, { revision: string; controller: AbortController }>(),
+  );
   useEffect(() => {
+    const requests = loading.current;
+    return () => {
+      for (const request of requests.values()) request.controller.abort();
+      requests.clear();
+    };
+  }, []);
+  useEffect(() => {
+    const retained = new Set(mounted.map((clip) => workKey(clip.work)));
+    for (const [key, request] of loading.current) {
+      const summary = works[key];
+      if (
+        !active ||
+        !retained.has(key) ||
+        summary?.missing ||
+        summary?.revision_id !== request.revision
+      ) {
+        loading.current.delete(key);
+        request.controller.abort();
+      }
+    }
+    const keys = Object.keys(cache);
+    if (keys.length > MAX_CACHED_WORKS) {
+      const expired = keys
+        .filter((key) => !retained.has(key))
+        .slice(0, keys.length - MAX_CACHED_WORKS);
+      setCache((previous) => {
+        const next = { ...previous };
+        for (const key of expired) delete next[key];
+        return next;
+      });
+    }
     if (!active) return;
     for (const clip of mounted) {
       if (scrubbing && clip !== currentClip) continue;
@@ -107,30 +144,37 @@ export function SequenceViewer({
         loading.current.has(key)
       )
         continue;
-      loading.current.add(key);
+      const controller = new AbortController();
+      loading.current.set(key, { revision: summary.revision_id, controller });
       void call<{ scene: Scene | MotionSpec; revision_id: string }>(
         clip.work.kind === "motion_scene" ? "get_motion_scene" : "get_scene",
         { scene_id: clip.work.id, revision_id: summary.revision_id },
+        AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
       )
         .then((reply) => {
+          if (controller.signal.aborted) return;
           setCache((c) => ({
             ...c,
             [key]: { revision: reply.revision_id, spec: reply.scene },
           }));
-          setErrors((e) => ({ ...e, [key]: undefined }));
+          clearError(key);
         })
-        .catch((cause: unknown) =>
+        .catch((cause: unknown) => {
+          if (controller.signal.aborted) return;
           setErrors((e) => ({
             ...e,
             [key]: {
               revision: summary.revision_id,
               message: cause instanceof Error ? cause.message : String(cause),
             },
-          })),
-        )
-        .finally(() => loading.current.delete(key));
+          }));
+        })
+        .finally(() => {
+          if (loading.current.get(key)?.controller === controller)
+            loading.current.delete(key);
+        });
     }
-  }, [active, mounted, works, cache, errors, scrubbing, currentClip]);
+  }, [active, mounted, works, cache, errors, scrubbing, currentClip, clearError]);
 
   const key = hit ? workKey(hit.clip.work) : "";
   const summary = hit ? works[key] : undefined;
@@ -160,17 +204,12 @@ export function SequenceViewer({
     if (active && loaded?.revision && loaded.revision === summary?.revision_id)
       onSeen(key, loaded.revision);
   }, [active, key, loaded?.revision, summary?.revision_id, onSeen]);
-  const covered = hit
-    ? sequence.tracks
-        .slice(0, hit.track)
-        .some(
-          (t) =>
-            t.enabled &&
-            t.clips.some(
-              (c) => c.start_frame <= playhead && playhead < clipEnd(c),
-            ),
-        )
-    : false;
+  const covered =
+    hit &&
+    sequence.tracks.some(
+      (track, index) =>
+        index < hit.track && track.enabled && trackClipAt(track.clips, playhead),
+    );
 
   return (
     <div className="sequence-viewer">
@@ -185,36 +224,27 @@ export function SequenceViewer({
         )}
         {mounted.map((clip) => {
           const k = workKey(clip.work);
-          const spec = motionSpecs.get(k);
-          if (!spec || works[k]?.missing) return null;
+          const sourceEnd = sourceEnds.get(k);
+          if (sourceEnd === undefined || !cache[k] || works[k]?.missing)
+            return null;
           const visible = hit?.clip.id === clip.id;
           const sourceFrame = visible
             ? hit.sourceFrame
             : clip.source_start_frame;
           return (
             <div key={k} className="viewer-layer" hidden={!visible}>
-              {spec.engine === "python-float-v1" ? (
-                <PythonPreview
-                  revision={cache[k].revision}
-                  moving={playing || scrubbing}
-                  onPresented={visible ? acknowledge : undefined}
-                  spec={spec}
-                  frame={sourceFrame}
-                  active={active && visible}
-                />
-              ) : (
-                <MotionPreview
-                  moving={playing || scrubbing}
-                  onPresented={visible ? acknowledge : undefined}
-                  spec={spec}
-                  sceneId={clip.work.id}
-                  projectId={projectId}
-                  active={active && visible}
-                  composing={false}
-                  externalFrame={sourceFrame}
-                  monitorPanel={monitorPanel}
-                />
-              )}
+              <MotionLayer
+                source={cache[k]}
+                sequence={sequence}
+                sourceEnd={sourceEnd}
+                moving={playing || scrubbing}
+                onPresented={visible ? acknowledge : undefined}
+                sceneId={clip.work.id}
+                projectId={projectId}
+                active={active && visible}
+                frame={sourceFrame}
+                monitorPanel={monitorPanel}
+              />
             </div>
           );
         })}
@@ -271,10 +301,71 @@ export function SequenceViewer({
       </div>
       <Notice error text={error || live.error || ""} />
       {error && (
-        <Button onClick={() => setErrors((e) => ({ ...e, [key]: undefined }))}>
+        <Button onClick={() => clearError(key)}>
           重试读取作品
         </Button>
       )}
     </div>
   );
 }
+
+// Keep the source spec referentially stable when a neighbouring clip loads.
+// The preview adapters serialize that object to track source revisions.
+const MotionLayer = memo(function MotionLayer({
+  source,
+  sequence,
+  sourceEnd,
+  moving,
+  onPresented,
+  sceneId,
+  projectId,
+  active,
+  frame,
+  monitorPanel,
+}: {
+  source: Loaded;
+  sequence: SequenceSpec;
+  sourceEnd: number;
+  moving: boolean;
+  onPresented?: () => void;
+  sceneId: string;
+  projectId: string;
+  active: boolean;
+  frame: number;
+  monitorPanel: RefObject<PreviewPanelHandle | null>;
+}) {
+  const spec = useMemo(() => {
+    const original = source.spec as MotionSpec;
+    return {
+      ...original,
+      width: sequence.width,
+      height: sequence.height,
+      fps: sequence.fps,
+      frames: Math.max(original.frames, sourceEnd),
+    };
+  }, [source, sequence.width, sequence.height, sequence.fps, sourceEnd]);
+  if (spec.engine === "python-float-v1")
+    return (
+      <PythonPreview
+        revision={source.revision}
+        moving={moving}
+        onPresented={onPresented}
+        spec={spec}
+        frame={frame}
+        active={active}
+      />
+    );
+  return (
+    <MotionPreview
+      moving={moving}
+      onPresented={onPresented}
+      spec={spec}
+      sceneId={sceneId}
+      projectId={projectId}
+      active={active}
+      composing={false}
+      externalFrame={frame}
+      monitorPanel={monitorPanel}
+    />
+  );
+});

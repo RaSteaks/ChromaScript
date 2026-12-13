@@ -18,6 +18,26 @@ const decoded = new Map<string, HTMLImageElement>();
 const maxDecodedBytes = 32 * 1024 * 1024;
 let decodedBytes = 0;
 const pending = new Map<string, Promise<HTMLImageElement>>();
+// List rows and timeline strips share the same local renderer. Keep requests
+// bounded even when a zoom reveals many clips at once. An obsolete strip can
+// leave the queue without cancelling a decode another view is waiting for.
+const waiting = new Set<() => Promise<void>>();
+const batchSize = 32;
+let inFlight = 0;
+
+function loadVisibleBatches() {
+  while (inFlight < 2) {
+    const load = waiting.values().next().value;
+    if (!load) return;
+    waiting.delete(load);
+    inFlight++;
+    void load().finally(() => {
+      inFlight--;
+      loadVisibleBatches();
+    });
+  }
+}
+
 const defaultCanvas: Canvas = {
   width: 1920,
   height: 1080,
@@ -26,23 +46,27 @@ const defaultCanvas: Canvas = {
 const firstFrame = [{ offset: 0, frame: 0 }];
 export const STRIP_HEIGHT = 32;
 
-async function loadFrames(args: Request, request: string, frames: number[]) {
-  const missing = [...new Set(frames)].filter(
+async function loadBatch(args: Request, request: string, frames: number[]) {
+  const missing = frames.filter(
     (f) => !decoded.has(request + f) && !pending.has(request + f),
   );
-  for (let i = 0; i < missing.length; i += 32) {
-    const batch = missing.slice(i, i + 32);
-    const response = call<{ frames: FrameImage[] }>("render_work_thumbnails", {
-      ...args,
-      frames: batch,
-    });
-    for (const frame of batch) {
+  if (missing.length) {
+    // Allow for both the renderer lease and capture time. A shared request
+    // outlives a single strip, but must eventually give back its queue slot.
+    const response = call<{ frames: FrameImage[] }>(
+      "render_work_thumbnails",
+      { ...args, frames: missing },
+      AbortSignal.timeout(180000),
+    ).then(
+      (reply) => new Map(reply.frames.map((tile) => [tile.frame, tile] as const)),
+    );
+    for (const frame of missing) {
       const key = request + frame;
       pending.set(
         key,
         response
-          .then(async (reply) => {
-            const tile = reply.frames.find((tile) => tile.frame === frame);
+          .then(async (tiles) => {
+            const tile = tiles.get(frame);
             if (!tile) throw new Error("缺少缩略图");
             const image = new Image();
             image.src = `data:${tile.mime_type};base64,${tile.data}`;
@@ -108,30 +132,50 @@ export function WorkThumbnails({
     }),
     [work.kind, work.id, revision, canvas],
   );
-  const request = JSON.stringify(args);
-  const samples = [...new Set(tiles.map((tile) => tile.frame))].join(",");
+  const request = useMemo(() => JSON.stringify(args), [args]);
+  const samples = useMemo(
+    () => [...new Set(tiles.map((tile) => tile.frame))].join(","),
+    [tiles],
+  );
   useEffect(() => {
-    const observer = new IntersectionObserver((entries) =>
-      setVisible(entries[0].isIntersecting),
-    );
+    const observer = new IntersectionObserver((entries) => {
+      const intersecting = entries[entries.length - 1].isIntersecting;
+      setVisible(intersecting);
+      // Offscreen table rows must not pin image strings beyond the shared LRU.
+      if (!intersecting) setResult(undefined);
+    });
     observer.observe(element.current!);
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
     if (deferred || !visible || !samples || !revision) return;
     let current = true;
+    const frames = samples.split(",").map(Number);
+    const images = new Map<number, string>();
+    const load = async () => {
+      try {
+        const entries = await loadBatch(
+          args,
+          request,
+          frames.splice(0, batchSize),
+        );
+        if (!current) return;
+        for (const [frame, src] of entries) images.set(frame, src);
+        // Give other visible clips a turn before starting the next batch.
+        if (frames.length) waiting.add(load);
+        else setResult({ request, images });
+      } catch {
+        if (current) setResult({ request, images: null });
+      }
+    };
     // Debounce changing zoom and discard stale completions after seeking or revision changes.
     const timer = setTimeout(() => {
-      void loadFrames(args, request, samples.split(",").map(Number))
-        .then((entries) => {
-          if (current) setResult({ request, images: new Map(entries) });
-        })
-        .catch(() => {
-          if (current) setResult({ request, images: null });
-        });
+      waiting.add(load);
+      loadVisibleBatches();
     }, 150);
     return () => {
       current = false;
+      waiting.delete(load);
       clearTimeout(timer);
     };
   }, [args, request, samples, visible, revision, deferred]);

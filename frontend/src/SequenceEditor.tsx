@@ -27,7 +27,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { ApiError, call } from "./api";
+import { ApiError, call, supportsCompactReads } from "./api";
 import { ClipInspector, type ClipFeedback } from "./ClipInspector";
 import {
   Button,
@@ -399,6 +399,7 @@ export function SequenceEditor({
     audioRevision: audioSaved.revision,
     sequence,
     audio,
+    playhead,
   });
   draftRef.current = {
     dirty,
@@ -407,6 +408,7 @@ export function SequenceEditor({
     audioRevision: audioSaved.revision,
     sequence,
     audio,
+    playhead,
   };
 
   useEffect(() => {
@@ -446,37 +448,58 @@ export function SequenceEditor({
   useEffect(() => {
     if (!projectId || !active || loadError) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    let reading = false;
+    let observed: SequenceReply | null = null;
+    let version: string | undefined;
+    const poll = () => {
+      if (reading || document.hidden) return;
       const base = draftRef.current.saved;
-      void call<SequenceReply>(
+      const known = observed === base ? version : base?.version;
+      reading = true;
+      void call<SequenceReply | { unchanged: true; version: string }>(
         "get_project_sequence",
         {
           project_id: projectId,
+          ...(known && supportsCompactReads() ? { if_version: known } : {}),
         },
-        controller.signal,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
       )
         .then((reply) => {
           // A save or reload may have completed while this read was in flight.
-          if (controller.signal.aborted || draftRef.current.saved !== base)
+          if (
+            controller.signal.aborted ||
+            draftRef.current.saved !== base ||
+            "unchanged" in reply
+          )
             return;
           setWorks((w) => ({ ...w, ...reply.works }));
-          if (
-            !draftRef.current.dirty &&
-            base &&
-            reply.revision_id !== base.revision_id
-          ) {
+          if (base && reply.revision_id === base.revision_id) {
+            // A work-only update may advance the token without changing our
+            // undo baseline. Never accept a remote sequence hidden by a draft.
+            observed = base;
+            version = reply.version;
+          } else if (!draftRef.current.dirty && base) {
             setSaved(reply);
             setSequence(reply.sequence);
             resetHistory();
           }
         })
         .catch(() => {
-          /* Transient polling failures keep the current view. */
+          // A replacement daemon may predate if_version. Resync once without
+          // the hint while preserving the current editor and its drafts.
+          observed = base;
+          version = undefined;
+        })
+        .finally(() => {
+          reading = false;
         });
-    }, 4000);
+    };
+    const timer = window.setInterval(poll, 4000);
+    document.addEventListener("visibilitychange", poll);
     return () => {
       controller.abort();
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [projectId, active, loadError, resetHistory]);
 
@@ -546,6 +569,7 @@ export function SequenceEditor({
       if (sequenceDirty || revision === "0") {
         const reply = await call<{
           revision_id: string;
+          version?: string;
           sequence: SequenceSpec;
           works?: Record<string, WorkSummary>;
         }>("set_project_sequence", {
@@ -557,6 +581,8 @@ export function SequenceEditor({
         setSaved({
           ...saved,
           revision_id: reply.revision_id,
+          // A write may return just the saved timeline, without a work snapshot.
+          version: reply.version,
           // Compare future edits to the submitted draft. A saved reply can have
           // different JSON key order after a project is reopened from SQLite.
           sequence,
@@ -696,10 +722,10 @@ export function SequenceEditor({
   }, [playing, playhead, duration, seek, marks.in]);
 
   /* -------------------------------------------------------------- edits */
-  const selectedClip = useMemo(() => {
+  const selectedVideo = useMemo(() => {
     const keys = [...selection].filter((k) => k.startsWith("v:"));
     return keys.length === 1
-      ? (findClip(sequence, keys[0].slice(2))?.clip ?? null)
+      ? findClip(sequence, keys[0].slice(2))
       : null;
   }, [selection, sequence]);
   const selectedAudio = useMemo(() => {
@@ -708,9 +734,8 @@ export function SequenceEditor({
       ? Number(keys[0].slice(2))
       : null;
   }, [selection]);
-  const targetTrack = selectedClip
-    ? findClip(sequence, selectedClip.id)!.track
-    : 0;
+  const selectedClip = selectedVideo?.clip ?? null;
+  const targetTrack = selectedVideo?.track ?? 0;
 
   const addMedia = useCallback(
     async (
@@ -1117,6 +1142,33 @@ export function SequenceEditor({
     setFormatChosen(true);
   };
   const hasClips = sequence.tracks.some((t) => t.clips.length > 0);
+  // Cursor ticks only change the insertion point. Resolve it on demand so
+  // playback doesn't rebuild the media list or disturb its filter and focus.
+  const mediaPool = useMemo(
+    () => (
+      <MediaPool
+        works={works}
+        catalog={catalog}
+        onRefresh={() => {
+          catalog.refresh();
+          setPoolRefresh((n) => n + 1);
+        }}
+        scenes={scenes}
+        assets={assets}
+        selected={poolItem}
+        onSelect={setPoolItem}
+        onInsert={(item, mode) =>
+          void addMedia(item.media, null, draftRef.current.playhead, mode)
+        }
+        onOpen={(item) =>
+          item.media.type === "work" &&
+          onOpenWork(item.media.kind, item.media.id)
+        }
+        onCreate={onCreateWork}
+      />
+    ),
+    [works, catalog, scenes, assets, poolItem, addMedia, onOpenWork, onCreateWork],
+  );
 
   if (!projectId) return <p className="workflow-empty">请先选择项目。</p>;
   if (loadError)
@@ -1325,26 +1377,7 @@ export function SequenceEditor({
       )}
 
       <div className="sequence-upper">
-        <MediaPool
-          works={works}
-          catalog={catalog}
-          onRefresh={() => {
-            catalog.refresh();
-            setPoolRefresh((n) => n + 1);
-          }}
-          scenes={scenes}
-          assets={assets}
-          selected={poolItem}
-          onSelect={setPoolItem}
-          onInsert={(item, mode) =>
-            void addMedia(item.media, null, playhead, mode)
-          }
-          onOpen={(item) =>
-            item.media.type === "work" &&
-            onOpenWork(item.media.kind, item.media.id)
-          }
-          onCreate={onCreateWork}
-        />
+        {mediaPool}
         <div
           className="splitter vertical"
           role="separator"

@@ -16,6 +16,7 @@ import {
   audioLength,
   clipEnd,
   editPoints,
+  findClip,
   formatTimecode,
   framesToSeconds,
   moveAudio,
@@ -127,8 +128,16 @@ export function SequenceTimeline({
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    const update = () =>
-      setView({ left: Math.max(0, el.scrollLeft), width: el.clientWidth });
+    const update = () => {
+      const left = Math.max(0, el.scrollLeft);
+      const width = el.clientWidth;
+      // Vertical scrolling leaves ruler geometry and thumbnail samples intact.
+      setView((previous) =>
+        previous.left === left && previous.width === width
+          ? previous
+          : { left, width },
+      );
+    };
     update();
     el.addEventListener("scroll", update, { passive: true });
     const observer = new ResizeObserver(update);
@@ -145,8 +154,15 @@ export function SequenceTimeline({
     () => ({ width: sequence.width, height: sequence.height, fps: rate }),
     [sequence.width, sequence.height, rate],
   );
-  const lanes = useMemo(() => audioLanes(audio, assets), [audio, assets]);
-  const audioLaneCount = Math.max(1, ...lanes.map((l) => l + 1));
+  const lanes = useMemo(() => {
+    // Preserve original clip indices for keyboard selection and undo.
+    const grouped: number[][] = [[]];
+    audioLanes(audio, assets).forEach((lane, index) => {
+      (grouped[lane] ??= []).push(index);
+    });
+    return grouped;
+  }, [audio, assets]);
+  const audioLaneCount = lanes.length;
   const duration = useMemo(() => {
     let end = 0;
     for (const t of sequence.tracks)
@@ -365,20 +381,26 @@ export function SequenceTimeline({
     const exclude = new Set([d.key]);
     if (d.key.startsWith("v:")) {
       const id = d.key.slice(2);
-      const original = d.originSequence.tracks
-        .flatMap((t) => t.clips)
-        .find((c) => c.id === id);
-      if (!original) return;
+      const found = findClip(d.originSequence, id);
+      if (!found) return;
+      const original = found.clip;
       const limit = workSourceLimit(works[workKey(original.work)], rate);
       let next = d.originSequence;
       if (d.mode === "move") {
-        // Snap whichever edge (head or tail) lands closest to a target.
+        // Preserve head-first snapping, then try the tail if the head is unchanged.
         const head = original.start_frame + deltaFrames;
-        const snappedHead = snapped(head, exclude);
-        const snappedTail =
-          snapped(head + original.duration_frames, exclude) -
-          original.duration_frames;
-        const start = snappedHead !== head ? snappedHead : snappedTail;
+        // Head and tail use the same edit points. Avoid rebuilding and sorting
+        // all track boundaries twice for every move event.
+        let start = head;
+        if (snapping) {
+          const points = snapTargets(exclude);
+          const threshold = Math.max(1, Math.round(SNAP_PX / zoom));
+          start = snap(head, points, threshold);
+          if (start === head)
+            start =
+              snap(head + original.duration_frames, points, threshold) -
+              original.duration_frames;
+        }
         // Vertical movement retargets the track under the pointer.
         const target = (
           document.elementFromPoint(
@@ -386,10 +408,7 @@ export function SequenceTimeline({
             event.clientY,
           ) as HTMLElement | null
         )?.closest<HTMLElement>("[data-video-track]");
-        const fromTrack = d.originSequence.tracks.findIndex((t) =>
-          t.clips.some((c) => c.id === id),
-        );
-        const track = target ? Number(target.dataset.videoTrack) : fromTrack;
+        const track = target ? Number(target.dataset.videoTrack) : found.track;
         next = moveClip(d.originSequence, id, track, start);
       } else if (d.mode === "trim-start")
         next = trimClipStart(
@@ -483,6 +502,183 @@ export function SequenceTimeline({
   const empty =
     !audio.length && sequence.tracks.every((track) => !track.clips.length);
   const videoHeight = trackOrder.length * VIDEO_HEIGHT;
+
+  // Clip geometry and filmstrips depend on edits and the viewport, not the
+  // playback clock. Dispatch gestures to the last committed handlers so a
+  // cached clip still snaps to the current playhead and reads fresh drafts.
+  const clipEvents = {
+    startGesture,
+    continueGesture,
+    endGesture,
+    onOpenClip,
+    select,
+  };
+  const handlers = useRef(clipEvents);
+  useLayoutEffect(() => {
+    handlers.current = clipEvents;
+  });
+
+  const videoClips = useMemo(() => {
+    const tileWidth = Math.max(
+      1,
+      Math.round((STRIP_HEIGHT * canvas.width) / canvas.height),
+    );
+    return sequence.tracks.map((track) =>
+      track.clips.map((clip) => {
+        const identity = workKey(clip.work);
+        const summary = works[identity];
+        const state = clipStates[clip.id];
+        const lastSeen = seen[identity];
+        const revised =
+          !!lastSeen &&
+          !!summary?.revision_id &&
+          lastSeen !== summary.revision_id;
+        const tiles =
+          summary && view.width > 0
+            ? thumbnailTiles(
+                clip,
+                rate,
+                summary,
+                zoom,
+                tileWidth,
+                view.left - tileWidth,
+                view.left + view.width - HEADER_WIDTH + tileWidth,
+              )
+            : [];
+        const key = `v:${clip.id}`;
+        const selected = selection.has(key);
+        const engine = engineClass(summary);
+        const name = clip.label || summary?.name || "缺失作品";
+        return (
+          <div
+            key={clip.id}
+            role="button"
+            tabIndex={0}
+            aria-pressed={selected}
+            aria-label={`${name}，${formatTimecode(clip.start_frame, rate)} 起，${clip.duration_frames} 帧${state ? (state === "claimed" ? "，处理中" : "，等待") : ""}${revised ? "，新修订" : ""}`}
+            className={
+              "timeline-clip engine-" +
+              engine +
+              (selected ? " selected" : "") +
+              (summary?.missing || !summary ? " missing" : "")
+            }
+            style={{
+              left: clip.start_frame * zoom,
+              width: Math.max(2, clip.duration_frames * zoom),
+            }}
+            onPointerDown={(e) => handlers.current.startGesture(e, key)}
+            onPointerMove={(e) => handlers.current.continueGesture(e)}
+            onPointerUp={() => handlers.current.endGesture()}
+            onPointerCancel={() => handlers.current.endGesture()}
+            onDoubleClick={() => handlers.current.onOpenClip(clip.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.key === "Enter" && selected)
+                  handlers.current.onOpenClip(clip.id);
+                else handlers.current.select(key, e.shiftKey);
+              }
+            }}
+          >
+            <span className="clip-handle start" aria-hidden="true" />
+            {tiles.length > 0 && (
+              <WorkThumbnails
+                deferred={scrubbing}
+                work={clip.work}
+                revision={summary.revision_id}
+                canvas={canvas}
+                tiles={tiles}
+                width={tileWidth}
+              />
+            )}
+            <span className="clip-label">
+              <span className="clip-title">{name}</span>
+              <span className="clip-meta">
+                <span className={"engine-chip engine-" + engine}>
+                  {engineLabel(summary)}
+                </span>
+                {state && (
+                  <span className={"state-chip status-" + state}>
+                    {state === "claimed" ? "处理中" : "等待"}
+                  </span>
+                )}
+                {revised && (
+                  <span className="state-chip new-revision">新修订</span>
+                )}
+              </span>
+            </span>
+            <span className="clip-handle end" aria-hidden="true" />
+          </div>
+        );
+      }),
+    );
+  }, [
+    sequence.tracks,
+    works,
+    clipStates,
+    seen,
+    canvas,
+    rate,
+    view,
+    zoom,
+    selection,
+    scrubbing,
+  ]);
+
+  const audioClips = useMemo(
+    () =>
+      lanes.map((indices) =>
+        indices.map((index) => {
+          const clip = audio[index];
+          const key = `a:${index}`;
+          const selected = selection.has(key);
+          const length = audioLength(clip, assets);
+          const asset = assets.find((a) => a.id === clip.asset_id);
+          const left =
+            (clip.start_seconds * rate.numerator * zoom) / rate.denominator;
+          const width = Math.max(
+            2,
+            (length * rate.numerator * zoom) / rate.denominator,
+          );
+          return (
+            <div
+              key={key}
+              role="button"
+              tabIndex={0}
+              aria-pressed={selected}
+              aria-label={`音频 ${asset?.name ?? clip.asset_id}，${clip.start_seconds.toFixed(3)} 秒起，${length.toFixed(3)} 秒`}
+              className={"timeline-clip audio" + (selected ? " selected" : "")}
+              style={{ left, width }}
+              onPointerDown={(e) => handlers.current.startGesture(e, key)}
+              onPointerMove={(e) => handlers.current.continueGesture(e)}
+              onPointerUp={() => handlers.current.endGesture()}
+              onPointerCancel={() => handlers.current.endGesture()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handlers.current.select(key, e.shiftKey);
+                }
+              }}
+            >
+              <Waveform
+                peaks={peaks[clip.asset_id]}
+                assetSeconds={asset?.duration_seconds ?? 0}
+                from={clip.source_start_seconds}
+                length={length}
+                gainDb={clip.gain_db}
+                width={width}
+              />
+              <span className="clip-handle start" aria-hidden="true" />
+              <span className="clip-title">{asset?.name ?? "音频"}</span>
+              <span className="clip-handle end" aria-hidden="true" />
+            </div>
+          );
+        }),
+      ),
+    [lanes, audio, assets, peaks, rate, zoom, selection],
+  );
 
   return (
     <div className={"sequence-timeline " + cursor} aria-label="序列时间线">
@@ -591,106 +787,7 @@ export function SequenceTimeline({
                   onDragOver={dragOver}
                   onDrop={(e) => drop(e, { type: "video", track: trackIndex })}
                 >
-                  {track.clips.map((clip) => {
-                    const summary = works[workKey(clip.work)];
-                    const state = clipStates[clip.id];
-                    const lastSeen = seen[workKey(clip.work)];
-                    const revised =
-                      !!lastSeen &&
-                      !!summary?.revision_id &&
-                      lastSeen !== summary.revision_id;
-                    const tileWidth = Math.max(
-                      1,
-                      Math.round(
-                        (STRIP_HEIGHT * sequence.width) / sequence.height,
-                      ),
-                    );
-                    const tiles =
-                      summary && view.width > 0
-                        ? thumbnailTiles(
-                            clip,
-                            rate,
-                            summary,
-                            zoom,
-                            tileWidth,
-                            view.left - tileWidth,
-                            view.left + view.width - HEADER_WIDTH + tileWidth,
-                          )
-                        : [];
-                    const key = `v:${clip.id}`;
-                    const name = clip.label || summary?.name || "缺失作品";
-                    return (
-                      <div
-                        key={clip.id}
-                        role="button"
-                        tabIndex={0}
-                        aria-pressed={selection.has(key)}
-                        aria-label={`${name}，${formatTimecode(clip.start_frame, rate)} 起，${clip.duration_frames} 帧${state ? (state === "claimed" ? "，处理中" : "，等待") : ""}${revised ? "，新修订" : ""}`}
-                        className={
-                          "timeline-clip engine-" +
-                          engineClass(summary) +
-                          (selection.has(key) ? " selected" : "") +
-                          (summary?.missing || !summary ? " missing" : "")
-                        }
-                        style={{
-                          left: x(clip.start_frame),
-                          width: Math.max(2, x(clip.duration_frames)),
-                        }}
-                        onPointerDown={(e) => startGesture(e, key)}
-                        onPointerMove={continueGesture}
-                        onPointerUp={endGesture}
-                        onPointerCancel={endGesture}
-                        onDoubleClick={() => onOpenClip(clip.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (e.key === "Enter" && selection.has(key))
-                              onOpenClip(clip.id);
-                            else select(key, e.shiftKey);
-                          }
-                        }}
-                      >
-                        <span
-                          className="clip-handle start"
-                          aria-hidden="true"
-                        />
-                        {tiles.length > 0 && (
-                          <WorkThumbnails
-                            deferred={scrubbing}
-                            work={clip.work}
-                            revision={summary.revision_id}
-                            canvas={canvas}
-                            tiles={tiles}
-                            width={tileWidth}
-                          />
-                        )}
-                        <span className="clip-label">
-                          <span className="clip-title">{name}</span>
-                          <span className="clip-meta">
-                            <span
-                              className={
-                                "engine-chip engine-" + engineClass(summary)
-                              }
-                            >
-                              {engineLabel(summary)}
-                            </span>
-                            {state && (
-                              <span className={"state-chip status-" + state}>
-                                {state === "claimed" ? "处理中" : "等待"}
-                              </span>
-                            )}
-                            {revised && (
-                              <span className="state-chip new-revision">
-                                新修订
-                              </span>
-                            )}
-                          </span>
-                        </span>
-                        <span className="clip-handle end" aria-hidden="true" />
-                      </div>
-                    );
-                  })}
+                  {videoClips[trackIndex]}
                 </div>
               </div>
             );
@@ -698,7 +795,7 @@ export function SequenceTimeline({
 
           <div className="timeline-divider" />
 
-          {Array.from({ length: audioLaneCount }, (_, lane) => (
+          {audioClips.map((clips, lane) => (
             <div
               className="timeline-lane"
               key={"a" + lane}
@@ -718,58 +815,7 @@ export function SequenceTimeline({
                 onDragOver={dragOver}
                 onDrop={(e) => drop(e, { type: "audio", track: lane })}
               >
-                {audio.map((clip, index) => {
-                  if (lanes[index] !== lane) return null;
-                  const key = `a:${index}`;
-                  const length = audioLength(clip, assets);
-                  const asset = assets.find((a) => a.id === clip.asset_id);
-                  const left =
-                    (clip.start_seconds * rate.numerator * zoom) /
-                    rate.denominator;
-                  const width = Math.max(
-                    2,
-                    (length * rate.numerator * zoom) / rate.denominator,
-                  );
-                  return (
-                    <div
-                      key={key}
-                      role="button"
-                      tabIndex={0}
-                      aria-pressed={selection.has(key)}
-                      aria-label={`音频 ${asset?.name ?? clip.asset_id}，${clip.start_seconds.toFixed(3)} 秒起，${length.toFixed(3)} 秒`}
-                      className={
-                        "timeline-clip audio" +
-                        (selection.has(key) ? " selected" : "")
-                      }
-                      style={{ left, width }}
-                      onPointerDown={(e) => startGesture(e, key)}
-                      onPointerMove={continueGesture}
-                      onPointerUp={endGesture}
-                      onPointerCancel={endGesture}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          select(key, e.shiftKey);
-                        }
-                      }}
-                    >
-                      <Waveform
-                        peaks={peaks[clip.asset_id]}
-                        assetSeconds={asset?.duration_seconds ?? 0}
-                        from={clip.source_start_seconds}
-                        length={length}
-                        gainDb={clip.gain_db}
-                        width={width}
-                      />
-                      <span className="clip-handle start" aria-hidden="true" />
-                      <span className="clip-title">
-                        {asset?.name ?? "音频"}
-                      </span>
-                      <span className="clip-handle end" aria-hidden="true" />
-                    </div>
-                  );
-                })}
+                {clips}
               </div>
             </div>
           ))}

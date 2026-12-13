@@ -43,6 +43,8 @@ export type WorkSummary = {
 export type SequenceReply = {
   project_id: string;
   revision_id: string;
+  // Newer services include a token covering the sequence and work revisions.
+  version?: string;
   sequence: SequenceSpec;
   works: Record<string, WorkSummary>;
 };
@@ -167,19 +169,46 @@ export function sequenceDuration(
   return end;
 }
 
+// Saved tracks guarantee non-overlapping intervals, but clients can supply
+// them in any order. Index the immutable clip array without reordering the
+// draft, changing its revision comparison or retaining discarded undo entries.
+const chronological = new WeakMap<VideoClip[], VideoClip[]>();
+function clipsByStart(clips: VideoClip[]) {
+  const cached = chronological.get(clips);
+  if (cached) return cached;
+  const ordered = sortClips(clips);
+  chronological.set(clips, ordered);
+  return ordered;
+}
+
+/** Find the first clip ending after the requested frame. A gap is not a hit. */
+export function trackClipAt(clips: VideoClip[], frame: number) {
+  const ordered = clipsByStart(clips);
+  let start = 0;
+  let end = ordered.length;
+  while (start < end) {
+    const middle = (start + end) >>> 1;
+    if (clipEnd(ordered[middle]) <= frame) start = middle + 1;
+    else end = middle;
+  }
+  const clip = ordered[start];
+  return clip && clip.start_frame <= frame
+    ? { clip, next: ordered[start + 1] }
+    : null;
+}
+
 /** Top-most enabled clip at a frame; the program monitor shows this picture. */
 export function clipAt(sequence: SequenceSpec, frame: number) {
   for (let track = sequence.tracks.length - 1; track >= 0; track--) {
     const t = sequence.tracks[track];
     if (!t.enabled) continue;
-    const clip = t.clips.find(
-      (c) => c.start_frame <= frame && frame < clipEnd(c),
-    );
-    if (clip)
+    const hit = trackClipAt(t.clips, frame);
+    if (hit)
       return {
         track,
-        clip,
-        sourceFrame: clip.source_start_frame + frame - clip.start_frame,
+        clip: hit.clip,
+        next: hit.next,
+        sourceFrame: hit.clip.source_start_frame + frame - hit.clip.start_frame,
       };
   }
   return null;
@@ -304,7 +333,7 @@ export function moveClip(
 
 /** Neighbour limits on one track, used to clamp trims so clips never overlap. */
 function neighbours(sequence: SequenceSpec, track: number, id: string) {
-  const clips = sortClips(sequence.tracks[track].clips);
+  const clips = clipsByStart(sequence.tracks[track].clips);
   const index = clips.findIndex((c) => c.id === id);
   return {
     previousEnd: index > 0 ? clipEnd(clips[index - 1]) : 0,
@@ -415,7 +444,7 @@ export function deleteClips(
         return { ...track, clips: track.clips.filter((c) => !ids.has(c.id)) };
       let shift = 0;
       const clips: VideoClip[] = [];
-      for (const clip of sortClips(track.clips)) {
+      for (const clip of clipsByStart(track.clips)) {
         if (ids.has(clip.id)) shift += clip.duration_frames;
         else clips.push({ ...clip, start_frame: clip.start_frame - shift });
       }
