@@ -113,24 +113,32 @@ def decode_float_frame(
     working_space(source)  # Reject encoded/unknown inputs even for the identity path.
     if render_scale not in (1, 2, 4) or len(data) != width * height * render_scale**2 * 16:
         raise ChromaError("motion_frame", "浮点帧字节数与画面规格不符。")
-    pixels = np.frombuffer(data, dtype="<f4").reshape(height * render_scale, width * render_scale, 4)
-    if not np.isfinite(pixels).all() or np.any((pixels[..., 3] < 0) | (pixels[..., 3] > 1)):
-        raise ChromaError("motion_frame", "浮点帧包含非有限 RGB 或超出 0..1 的 Alpha。")
-    # WebGL rows start at the bottom; normal blending accumulates associated RGB.
-    # Unassociate in linear light before OCIO; zero-coverage RGB has no contribution.
-    # Reverse rows and take ownership in one pass. Even a single row needs a
-    # writable copy before unassociation, as the source may be immutable.
-    pixels = pixels[::-1].copy(order="C")
-    if render_scale > 1:
-        # Integrate associated radiance and coverage before unassociation or any
-        # display transform. Float64 accumulation avoids overflow in a finite HDR average.
-        pixels = pixels.reshape(height, render_scale, width, render_scale, 4).mean(
-            axis=(1, 3), dtype=np.float64
-        ).astype(np.float32)
-    alpha = pixels[..., 3:4]
-    rgb = pixels[..., :3]
-    np.divide(rgb, alpha, out=rgb, where=alpha > 0)
-    rgb[alpha[..., 0] == 0] = 0
+    source_rows = np.frombuffer(data, dtype="<f4").reshape(
+        height * render_scale, width * render_scale, 4
+    )[::-1]
+    # A supersampled raster can be 16 times the output size. Reverse WebGL rows
+    # by view, and validate every sample in whole output-row groups. This bounds
+    # the reduction scratch without ever splitting a spatial sample footprint.
+    rows = max(1, (8 * 1024**2) // (width * render_scale**2 * 16))
+    pixels = np.empty((height, width, 4), dtype=np.float32)
+    for y in range(0, height, rows):
+        block = source_rows[y * render_scale:(y + rows) * render_scale]
+        if not np.isfinite(block).all() or np.any((block[..., 3] < 0) | (block[..., 3] > 1)):
+            raise ChromaError("motion_frame", "浮点帧包含非有限 RGB 或超出 0..1 的 Alpha。")
+        target = pixels[y:y + rows]
+        if render_scale == 1:
+            target[:] = block
+        else:
+            # Preserve the original contiguous sample order and float64 reduction.
+            # Average associated radiance and coverage before rounding to float32.
+            samples = np.ascontiguousarray(block).reshape(-1, render_scale, width, render_scale, 4)
+            target[:] = samples.mean(axis=(1, 3), dtype=np.float64)
+        # Only the owned display-independent result is writable. Unassociate
+        # in linear light before OCIO; hidden RGB must not leak into the image.
+        alpha = target[..., 3:4]
+        rgb = target[..., :3]
+        np.divide(rgb, alpha, out=rgb, where=alpha > 0)
+        rgb[alpha[..., 0] == 0] = 0
     # Native AP1 needs no round trip through Rec.709. Other linear inputs only
     # change primaries/white point here; display rendering belongs to the exit.
     return pixels if source == "ACEScg" else transform(pixels, "ACEScg", source=source)

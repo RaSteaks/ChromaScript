@@ -11,7 +11,7 @@ import tempfile
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Iterable, Iterator
+from typing import Any, BinaryIO, Callable, Iterable, Iterator, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -23,18 +23,41 @@ from .tools import require_tool, tool_path
 from .video_transport import VideoFrame, VideoPixelFormat
 
 
+class _ToolIdentity(NamedTuple):
+    path: str
+    device: int
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+
+
+def _tool_identity(path: str) -> _ToolIdentity:
+    # Resolve the override on each call. A bundle upgrade may replace the
+    # executable at the same path while the workspace daemon remains alive.
+    stat = Path(path).stat()
+    return _ToolIdentity(path, stat.st_dev, stat.st_ino, stat.st_size,
+                         stat.st_mtime_ns, stat.st_ctime_ns)
+
+
 def available_encoders() -> set[str]:
     executable = tool_path("ffmpeg")
     if not executable:
         return set()
+    # Caller-owned sets keep filtering a menu from mutating the cached list.
+    # Enumeration is never evidence of hardware support or a verified decode.
+    return set(_encoder_names(_tool_identity(executable)))
+
+
+@lru_cache(maxsize=4)
+def _encoder_names(executable: _ToolIdentity) -> frozenset[str]:
     result = subprocess.run(
-        [executable, "-hide_banner", "-encoders"], capture_output=True, text=True, check=True
+        [executable.path, "-hide_banner", "-encoders"], capture_output=True, text=True, check=True
     )
-    return {
-        line.split()[1]
-        for line in result.stdout.splitlines()
-        if len(line.split()) > 1 and line.lstrip().startswith("V")
-    }
+    return frozenset(
+        fields[1] for line in result.stdout.splitlines()
+        if line.lstrip().startswith("V") and len(fields := line.split()) > 1
+    )
 
 
 def _video_tags(preset: DeliveryPreset) -> dict[str, str]:
@@ -432,6 +455,9 @@ def encode(
             args[index:index] = ["-thread_queue_size", "512"]
         # Match audio properties against the actual muxed stream after encoding.
     count = 0
+    floating = _hlg_float_input(preset)
+    planes = (1, 2, 0, 3) if preset.alpha else (1, 2, 0)
+    transport: np.ndarray | None = None
     with log_path.open("wb") as log:
         process = subprocess.Popen(
             args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log
@@ -470,15 +496,28 @@ def encode(
                     )
                 if preset.color.output == "HLG":
                     _validate_hlg_storage(frame, preset)
-                if _hlg_float_input(preset):
+                # The pipe write finishes before advancing the producer. Reuse
+                # the contiguous transport without materializing a bytes copy or
+                # modifying the source, which may be a read-only/shared view.
+                if transport is None:
+                    transport = (
+                        np.empty((len(planes), settings.height, settings.width), dtype="<f4")
+                        if floating else np.empty(frame.shape, dtype="<u2")
+                    )
+                if floating:
                     # FFmpeg planar GBR(A) is G, B, R, then coverage. Preserve
                     # HLG overshoots; Alpha never enters the color/range transform.
-                    channels = [1, 2, 0, 3] if preset.alpha else [1, 2, 0]
-                    pixels = np.ascontiguousarray(frame[..., channels].transpose(2, 0, 1), dtype="<f4")
+                    for plane, channel in enumerate(planes):
+                        transport[plane] = frame[..., channel]
                 else:
-                    # SDR/PQ retain the established 16-bit display RGB transport.
-                    pixels = np.rint(np.clip(frame, 0, 1) * 65535).astype("<u2")
-                process.stdin.write(pixels.tobytes())
+                    # Preserve clip -> scale -> round-to-even before converting
+                    # to uint16. Bound float scratch to a strip of display rows.
+                    for y in range(0, settings.height, 128):
+                        block = np.clip(frame[y:y + 128], 0, 1)
+                        block *= 65535
+                        np.rint(block, out=block)
+                        transport[y:y + 128] = block
+                process.stdin.write(memoryview(transport).cast("B"))
                 count += 1
                 progress(count)
             process.stdin.close()
@@ -891,19 +930,25 @@ PROFILE_NAMES = {
 }
 
 
-@lru_cache(maxsize=64)
 def pixel_format_info(name: str) -> dict[str, Any]:
     """Use the installed encoder's descriptor instead of inferring precision from a label."""
+    item = _pixel_formats(_tool_identity(require_tool("ffprobe"))).get(name)
+    if item is None:
+        raise ChromaError("pixel_format", f"Unknown pixel format: {name}")
+    return item
+
+
+@lru_cache(maxsize=4)
+def _pixel_formats(executable: _ToolIdentity) -> dict[str, dict[str, Any]]:
+    # One probe returns all formats. Reuse that table across both expected
+    # and observed storage lookups, scoped to the actual ffprobe binary.
     result = subprocess.run(
-        [require_tool("ffprobe"), "-v", "error", "-show_pixel_formats", "-of", "json"],
+        [executable.path, "-v", "error", "-show_pixel_formats", "-of", "json"],
         capture_output=True,
         text=True,
         check=True,
     )
-    for item in json.loads(result.stdout)["pixel_formats"]:
-        if item["name"] == name:
-            return item
-    raise ChromaError("pixel_format", f"Unknown pixel format: {name}")
+    return {item["name"]: item for item in json.loads(result.stdout)["pixel_formats"]}
 
 
 def check_image_metadata(metadata: dict[str, Any], preset: DeliveryPreset) -> list[str]:

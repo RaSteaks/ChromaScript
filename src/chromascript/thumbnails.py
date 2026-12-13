@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Annotated, Any
 from PIL import Image
 from pydantic import Field
 
-from .color import color_info
+from .color import color_config_digest
 from .errors import ChromaError
 from .models import MotionRate, MotionRenderSettings
 from .motion import MotionSpec, browser_executable, motion_identity
@@ -146,7 +146,7 @@ def work_thumbnails(
     browser = False
     motion = None
     scene = None
-    identity: dict[str, Any] = {"runtime": _runtime(), "ocio": color_info()["sha256"]}
+    identity: dict[str, Any] = {"runtime": _runtime(), "ocio": color_config_digest()}
     if kind == "scene":
         _, scene, _ = service.scene(work_id, revision_id)
         canvas = canvas or ThumbnailCanvas()

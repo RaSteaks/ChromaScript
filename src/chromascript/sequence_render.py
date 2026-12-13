@@ -424,7 +424,7 @@ def iter_sequence_frames(
                 yield None
             if end > start:
                 source_indices = [
-                    i - clip.start_frame + clip.source_start_frame for i in indices[start:end]
+                    indices[i] - clip.start_frame + clip.source_start_frame for i in range(start, end)
                 ]
                 yield from clip_frames(clip, source_indices)
             offset = end
@@ -444,12 +444,8 @@ def iter_sequence_frames(
                 layer = next(producer)
                 if layer is None:
                     continue
-                # Accumulate in transport row order, keeping associated AP1 until decode.
-                layer = layer[::-1]
-                alpha = layer[..., 3:4]
-                composite *= 1 - alpha
-                composite[..., :3] += layer[..., :3] * alpha
-                composite[..., 3:4] += alpha
+                _composite_over(composite, layer)
+                del layer  # Release the source before advancing another track.
             # Already associated in AP1. The shared transport decoder flips rows
             # and unassociates exactly once before writing straight-alpha masters.
             # The compositor and consumer share one process. A contiguous view
@@ -457,3 +453,17 @@ def iter_sequence_frames(
             yield index, memoryview(composite.astype("<f4", copy=False)).cast("B")
         for producer in tracks:
             next(producer, None)  # ACK the final browser frame and check producer exit.
+
+
+def _composite_over(composite: np.ndarray, layer: np.ndarray) -> None:
+    # Keep the destination in bottom-up, associated AP1. Straight source RGB
+    # and coverage are read only. Work by strip so the two blend products do
+    # not require another full-frame allocation at each track.
+    source = layer[::-1]
+    for y in range(0, composite.shape[0], 128):
+        target = composite[y:y + 128]
+        foreground = source[y:y + 128]
+        alpha = foreground[..., 3:4]
+        target *= 1 - alpha
+        target[..., :3] += foreground[..., :3] * alpha
+        target[..., 3:4] += alpha

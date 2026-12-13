@@ -10,6 +10,7 @@ import traceback
 import zipfile
 from collections.abc import Generator
 from contextlib import closing
+from itertools import chain
 from pathlib import Path
 from typing import Any, Literal
 
@@ -286,6 +287,7 @@ def run_motion(root: Path, job_id: str) -> None:
             todo = []
             for i in range(settings.frames):
                 path = masters / f"{i:08d}.exr"
+                paths.append(path)
                 if not path.is_file() or entries.get(str(i), {}).get("sha256") != file_hash(path):
                     todo.append(i)
             if direct and len(todo) < settings.frames and not (work / "gpu-verified.json").is_file():
@@ -301,7 +303,7 @@ def run_motion(root: Path, job_id: str) -> None:
                 if not (work / "gpu-verified.json").exists():
                     atomic_json(work / "gpu-verified.json", json.loads((work / "gpu.json").read_text()))
                 prepared = prepare_float_frame(index, raw, spec or settings, output,
-                    snapshot["color_configuration"]["sha256"], masters / f"{index:08d}.exr")
+                    snapshot["color_configuration"]["sha256"], paths[index])
                 for stage, seconds in prepared.seconds.items():
                     stage_seconds[stage] += seconds
                 stage_start = time.monotonic()
@@ -320,7 +322,6 @@ def run_motion(root: Path, job_id: str) -> None:
                 json.loads((work / "gpu-verified.json").read_text())
                 if (work / "gpu-verified.json").is_file() else None
             )
-            paths = [masters / f"{i:08d}.exr" for i in range(settings.frames)]
             if output.render_workers > 1 and video_preset is not None:
                 assert encoded_video is not None
                 with closing(parallel_pixels(list(range(settings.frames)), masters, todo, expected_gpu)) as frames:
@@ -406,7 +407,7 @@ def run_motion(root: Path, job_id: str) -> None:
             # register a virtual archive after publication and never store a ZIP.
             archive = directory / "ACEScg-masters.zip"
             with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as legacy_zip:
-                for path in [*paths, manifest_file]:
+                for path in chain(paths, (manifest_file,)):
                     legacy_zip.write(path, f"masters/{path.name}")
                     progress("packaging", 0.72)
                 for name, path in sidecars.items():
@@ -575,8 +576,11 @@ def run_motion(root: Path, job_id: str) -> None:
             **({video.name: video} if video else {}),
             **({declaration_path.name: declaration_path} if declaration_path else {}),
             **({archive.name: archive} if archive else {}),
-            **({f"masters/{p.name}": p for p in [*paths, manifest_file]} if master_depth is not None else {}),
         }
+        if master_depth is not None:
+            # Reuse the recovery scan's Path objects without allocating a second
+            # list and a temporary mapping for every frame of a long sequence.
+            files.update((f"masters/{p.name}", p) for p in chain(paths, (manifest_file,)))
         if audio_info is not None:
             files["audio.wav"] = audio_path
         if bundle is not None:

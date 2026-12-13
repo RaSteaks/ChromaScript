@@ -10,7 +10,7 @@ import numpy as np
 import PyOpenColorIO as ocio
 from pydantic import Field, model_validator
 
-from .color import DISPLAYS, SDR_VIEW, color_info, config, transform
+from .color import DISPLAYS, SDR_VIEW, color_config_digest, config, transform
 from .errors import ChromaError
 from .models import Model
 
@@ -171,5 +171,5 @@ def resolve_color(request: ColorAppearanceRequest) -> dict[str, Any]:
         "round_trip_error": error,
         "display": "sRGB",
         "view": SDR_VIEW,
-        "config": color_info()["sha256"],
+        "config": color_config_digest(),
     }

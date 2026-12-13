@@ -89,13 +89,20 @@ def config() -> Any:
     return c
 
 
+@lru_cache(maxsize=1)
+def color_config_digest() -> str:
+    # Like the CPU processors, this uses the process's fixed, validated config.
+    # Keep mutable discovery payloads separate from the cached digest.
+    return hashlib.sha256(config().serialize().encode()).hexdigest()
+
+
 def color_info() -> dict[str, Any]:
     c = config()
     return {
         "id": CONFIG_ID,
         "aces_version": "2.0",
         "ocio_version": ocio.__version__,
-        "sha256": hashlib.sha256(c.serialize().encode()).hexdigest(),
+        "sha256": color_config_digest(),
         "working_space": "ACEScg",
         # Expose the fixed shader/display contract through existing CLI and MCP discovery.
         "code_space": "ACEScg",
@@ -169,7 +176,7 @@ def transform(
     image: NDArray[np.float32], output: str, source: str = "ACEScg"
 ) -> NDArray[np.float32]:
     """Input/output are straight RGB(A); callers unassociate premultiplied files first."""
-    result = np.ascontiguousarray(image, dtype=np.float32).copy()
+    result = np.array(image, dtype=np.float32, order="C", copy=True)
     if not np.isfinite(result).all():
         raise ChromaError("non_finite_color", "Color transform received NaN or infinity")
     p = processor(source, output)
@@ -179,9 +186,16 @@ def transform(
         height, width, channels = result.shape
         # Some identity alpha exponents in native OCIO fast paths round alpha.
         # Never send alpha into the color processor: only contiguous RGB is transformed.
-        rgb = np.ascontiguousarray(result[..., :3])
-        p.apply(ocio.PackedImageDesc(rgb, width, height, 3))
-        result[..., :3] = rgb
+        if channels == 3:
+            p.apply(ocio.PackedImageDesc(result, width, height, 3))
+        else:
+            # Bound RGB scratch space on large RGBA frames. Each display
+            # transform is pixel-local, so strips share no sampling state.
+            for top in range(0, height, 256):
+                strip = result[top : top + 256, :, :3]
+                rgb = np.ascontiguousarray(strip)
+                p.apply(ocio.PackedImageDesc(rgb, width, len(strip), 3))
+                strip[...] = rgb
     if not np.isfinite(result).all():
         raise ChromaError("non_finite_color", "Output transform produced non-finite values")
     return result

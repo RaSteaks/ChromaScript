@@ -143,7 +143,9 @@ class Renderer:
                 raise RuntimeError("No GPU adapter")
             self.device = adapter.request_device_sync()
             self.info = dict(adapter.info)
-            self.cache: OrderedDict[str, Any] = OrderedDict()
+            # Auto layouts belong to one compiled pipeline. Keep each tile
+            # size's four binding sets with that pipeline and evict them together.
+            self.cache: OrderedDict[str, tuple[Any, dict[int, list[Any]]]] = OrderedDict()
             self.lock = threading.Lock()
             self.uniform = self.device.create_buffer(
                 size=UNIFORM_STRIDE * TILE_BATCH_SIZE,
@@ -156,15 +158,16 @@ class Renderer:
         except Exception as exc:
             raise ChromaError("gpu_unavailable", f"GPU initialization failed: {exc}") from exc
 
-    def pipeline(self, scene: SceneSpec) -> Any:
+    def _resources(self, scene: SceneSpec) -> tuple[Any, dict[int, list[Any]]]:
         source = shader_source(scene)
         key = hashlib.sha256(source.encode()).hexdigest()
         if key not in self.cache:
             try:
                 module = self.device.create_shader_module(code=source)
-                self.cache[key] = self.device.create_compute_pipeline(
+                pipeline = self.device.create_compute_pipeline(
                     layout="auto", compute={"module": module, "entry_point": "main"}
                 )
+                self.cache[key] = (pipeline, {})
             except Exception as exc:
                 raise ChromaError("shader_compile", str(exc), generated_source=source) from exc
             # Interactive code edits must not retain an unbounded number of GPU pipelines.
@@ -172,6 +175,9 @@ class Renderer:
                 self.cache.popitem(last=False)
         self.cache.move_to_end(key)
         return self.cache[key]
+
+    def pipeline(self, scene: SceneSpec) -> Any:
+        return self._resources(scene)[0]
 
     def validate(self, scene: SceneSpec) -> dict[str, Any]:
         with self.lock:
@@ -203,7 +209,7 @@ class Renderer:
         on_tile: Callable[[], None] | None,
         resolution: tuple[int, int] | None,
     ) -> NDArray[np.float32]:
-        pipeline = self.pipeline(scene)
+        pipeline, bindings = self._resources(scene)
         params = np.zeros((24, 4), dtype=np.float32)
         for index, parameter in enumerate(scene.parameters):
             value = scene.values.get(parameter.name, parameter.default)
@@ -214,23 +220,35 @@ class Renderer:
             else:
                 params[index, 0] = float(value)
         tile_bytes = settings.tile_size**2 * 16
-        binds = [
-            self.device.create_bind_group(
-                layout=pipeline.get_bind_group_layout(0),
-                entries=[
-                    {"binding": 0, "resource": {
-                        "buffer": self.uniform, "offset": slot * UNIFORM_STRIDE, "size": 448,
-                    }},
-                    {"binding": 1, "resource": {
-                        "buffer": self.output, "offset": slot * tile_bytes, "size": tile_bytes,
-                    }},
-                ],
-            )
-            for slot in range(TILE_BATCH_SIZE)
-        ]
+        if tile_bytes not in bindings:
+            layout = pipeline.get_bind_group_layout(0)
+            bindings[tile_bytes] = [
+                self.device.create_bind_group(
+                    layout=layout,
+                    entries=[
+                        {"binding": 0, "resource": {
+                            "buffer": self.uniform, "offset": slot * UNIFORM_STRIDE, "size": 448,
+                        }},
+                        {"binding": 1, "resource": {
+                            "buffer": self.output, "offset": slot * tile_bytes, "size": tile_bytes,
+                        }},
+                    ],
+                )
+                for slot in range(TILE_BATCH_SIZE)
+            ]
+        binds = bindings[tile_bytes]
         # Sequence in-points can exceed float32's exact integer range. Append
         # a u32 for ctx.frame, retaining all existing uniform offsets/time_data.
-        parameters_and_frame = params.tobytes() + struct.pack("<I", frame)
+        # Frame time comes from the rational clock. All slots share the same
+        # frame constants; only tile_origin and tile_size vary between batches.
+        header = struct.pack(
+            "<8I4f", *(resolution or (settings.width, settings.height)),
+            0, 0, 0, 0, scene.seed, settings.samples,
+            frame * settings.fps.denominator / settings.fps.numerator,
+            float(frame), float(settings.width), float(settings.height),
+        )
+        slot_data = header + params.tobytes() + struct.pack("<I", frame)
+        uniforms = bytearray(slot_data.ljust(UNIFORM_STRIDE, b"\0")) * TILE_BATCH_SIZE
         image = np.empty((settings.height, settings.width, 4), dtype=np.float32)
         tiles = (
             (x, y, min(settings.tile_size, settings.width - x),
@@ -239,32 +257,17 @@ class Renderer:
             for x in range(0, settings.width, settings.tile_size)
         )
         for batch in batched(tiles, TILE_BATCH_SIZE):
-            uniforms = bytearray(UNIFORM_STRIDE * len(batch))
             encoder = self.device.create_command_encoder()
             compute = encoder.begin_compute_pass()
             compute.set_pipeline(pipeline)
             for slot, (x, y, width, height) in enumerate(batch):
-                # Frame time comes from the exact rational timebase, not elapsed wall time.
-                header = struct.pack(
-                    "<8I4f",
-                    *(resolution or (settings.width, settings.height)),
-                    x,
-                    y,
-                    width,
-                    height,
-                    scene.seed,
-                    settings.samples,
-                    frame * settings.fps.denominator / settings.fps.numerator,
-                    float(frame),
-                    float(settings.width),
-                    float(settings.height),
-                )
-                offset = slot * UNIFORM_STRIDE
-                uniforms[offset : offset + 436] = header + parameters_and_frame
+                struct.pack_into("<4I", uniforms, slot * UNIFORM_STRIDE + 8, x, y, width, height)
                 compute.set_bind_group(0, binds[slot])
                 compute.dispatch_workgroups(math.ceil(width / 8), math.ceil(height / 8))
             compute.end()
-            self.device.queue.write_buffer(self.uniform, 0, uniforms)
+            self.device.queue.write_buffer(
+                self.uniform, 0, memoryview(uniforms)[:len(batch) * UNIFORM_STRIDE]
+            )
             self.device.queue.submit([encoder.finish()])
             # Read only through the final tile's pixels, including inter-slot gaps.
             # No OCIO, alpha association or sampling changes enter this transport.

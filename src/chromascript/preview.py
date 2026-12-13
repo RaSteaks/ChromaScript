@@ -94,7 +94,12 @@ class PreviewPacer:
 def preview_png(image: NDArray[np.float32]) -> bytes:
     """Encode only a display copy; alpha bypasses OCIO and stays unassociated."""
     display = transform(image, "sRGB")
-    pixels = np.rint(np.clip(display, 0, 1) * 255).astype(np.uint8)
+    # Quantize only the owned display buffer. Keep the original float frame
+    # intact for sampling, without another pair of frame-sized temporaries.
+    np.clip(display, 0, 1, out=display)
+    np.multiply(display, 255, out=display)
+    np.rint(display, out=display)
+    pixels = display.astype(np.uint8)
     metadata = PngImagePlugin.PngInfo()
     metadata.add(b"sRGB", b"\x00")
     stream = BytesIO()

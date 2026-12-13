@@ -17,7 +17,7 @@ import psutil
 
 from .artifacts import register_delivery_archive
 from .audio import mix_audio
-from .color import color_info, output_metadata, render_output, transform
+from .color import color_config_digest, output_metadata, render_output, transform
 from .encoding import check_image_metadata, check_probe, encode
 from .environment import runtime_identity
 from .errors import ChromaError
@@ -113,7 +113,7 @@ def run(root: Path, job_id: str) -> None:
     try:
         if snapshot.get("runtime") and snapshot["runtime"] != runtime_identity():
             raise ChromaError("runtime_changed", "Frozen renderer or dependencies changed")
-        if config_hash != color_info()["sha256"]:
+        if config_hash != color_config_digest():
             raise ChromaError(
                 "config_changed", "Installed ACES configuration differs from the frozen snapshot"
             )
@@ -190,6 +190,9 @@ def run(root: Path, job_id: str) -> None:
                     frame_index=frame_index,
                 )
                 manifest.record(frame_index, saved)
+                # The checksum journal owns recovery from here. Do not keep a
+                # full float raster alive while the next frame is allocated.
+                del pixels
             progress("rendering", 0.5 * (index + 1) / len(frame_indices), index + 1)
             # Only yield after the frame and its recovery record are complete.
             if not reusable and index + 1 < len(frame_indices):
@@ -217,6 +220,7 @@ def run(root: Path, job_id: str) -> None:
             # the original ACEScg cache and the single ACES rendering stay separate.
             png = directory / f"preview-{frame_index:08d}.png"
             write_image(png, resize_srgb(preview, 1280), space="sRGB", depth=8)
+            del pixels, preview
             artifact(
                 png,
                 "preview-image",
@@ -267,6 +271,7 @@ def run(root: Path, job_id: str) -> None:
                         frame_index=frame_index,
                     )
                     hashes.append({"frame": frame_index, **saved})
+                    del pixels
                     progress(
                         f"encoding:{preset.id}",
                         0.5
@@ -284,6 +289,7 @@ def run(root: Path, job_id: str) -> None:
                     checked.shape == (settings.height, settings.width, expected_channels)
                     and np.isfinite(checked).all()
                 )
+                del checked
                 manifest_file = sequence / "sequence.json"
                 atomic_json(
                     manifest_file,
@@ -337,9 +343,11 @@ def run(root: Path, job_id: str) -> None:
                     for frame_index in frame_indices:
                         pixels, _ = read_image(cache / f"{frame_index:08d}.exr")
                         value = render_output(pixels, preset.color.output, preset.alpha)
+                        del pixels
                         if preset.alpha_mode == "premultiplied":
                             value[..., :3] *= value[..., 3:4]
                         yield value
+                        del value
 
                 actual_settings = settings.model_copy(update={"frames": len(frame_indices)})
                 info = encode(
