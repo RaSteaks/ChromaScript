@@ -135,7 +135,7 @@ def _project_folder_id(directory: Path) -> str | None:
 
 def project_dirs(store: Store) -> dict[str, Path]:
     """Discover moved/restored folders by manifest ID; never recreate a missing database."""
-    with sqlite3.connect(store.path) as db:
+    with closing(sqlite3.connect(store.path)) as db:
         catalog = dict(db.execute('SELECT id,directory FROM project_catalog'))
     found: dict[str, Path] = {}
     for section in ('项目', '已归档'):
@@ -153,14 +153,14 @@ def project_dirs(store: Store) -> dict[str, Path]:
     for pid, directory in found.items():
         relative = str(directory.relative_to(store.root))
         if catalog.get(pid) != relative:
-            with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
+            with closing(sqlite3.connect(_project_uri(directory, 'ro'), uri=True)) as db:
                 row = db.execute("SELECT data FROM records WHERE kind='project' AND id=?", (pid,)).fetchone()
                 feedback_seq = db.execute(
                     "SELECT max(json_extract(data,'$.seq')) FROM records WHERE kind='clip_feedback'"
                 ).fetchone()[0]
                 if not row:
                     raise ChromaError('project_identity', '项目说明与项目数据库身份不一致。')
-            with sqlite3.connect(store.path) as db:
+            with closing(sqlite3.connect(store.path)) as db, db:
                 # A restored portable folder may carry a cursor from another workspace.
                 # Reserve through its high-water mark before publishing its registration.
                 if feedback_seq is not None:
@@ -197,10 +197,13 @@ def prepare_project(store: Store, project: dict[str, Any]) -> Path:
 def update_project_record(store: Store, project_id: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
     """Move first, then commit metadata; a rejected update restores the original folder."""
     directory = store.project_directory(project_id)
-    with sqlite3.connect(_project_uri(directory, 'ro'), uri=True) as db:
+    with closing(sqlite3.connect(_project_uri(directory, 'ro'), uri=True)) as db:
         # Pending feedback is portable authoring data and owns no running process.
-        rows = [json.loads(row[0]) for row in db.execute("SELECT data FROM records WHERE kind!='clip_feedback'")]
-    if any(v.get('status') in ('queued', 'running', 'pending') for v in rows):
+        busy = db.execute(
+            "SELECT 1 FROM records WHERE kind!='clip_feedback' "
+            "AND json_extract(data,'$.status') IN ('queued','running','pending') LIMIT 1"
+        ).fetchone()
+    if busy:
         raise ChromaError('project_busy', '项目有任务正在进行，不能移动目录。')
     project = store.get('project', project_id)
     updated = change(dict(project))
@@ -306,10 +309,13 @@ def logical_path(store: Store, physical: Path) -> str:
     return str(physical.relative_to(store.root))
 
 
-def write_views(directory: Path, *, deliveries_only: bool = False) -> dict[str, Any]:
+def write_views(
+    directory: Path, *, deliveries_only: bool = False,
+    changed: set[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     """Human-readable projections are not a second database; preserve manual edits."""
     conflicts: list[str] = []
-    with sqlite3.connect(_project_uri(directory), uri=True) as db:
+    with closing(sqlite3.connect(_project_uri(directory), uri=True)) as db, db:
         def view(relative: str, content: str) -> None:
             path = safe_path(directory, relative)
             previous = db.execute('SELECT sha256 FROM view_hashes WHERE path=?', (relative,)).fetchone()
@@ -323,31 +329,50 @@ def write_views(directory: Path, *, deliveries_only: bool = False) -> dict[str, 
             atomic_text(path, content)
             db.execute('INSERT INTO view_hashes VALUES (?,?) ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256', (relative, desired))
 
-        # Publication only changes the delivery index. Avoid loading the full
-        # source/revision history when a render changes its completion flag.
-        query = "SELECT kind,id,data FROM records"
-        if deliveries_only:
-            query += " WHERE kind IN ('project','job')"
+        # Explicit refresh and migration reconcile all projections. A normal
+        # save updates only the affected files, without hashing unrelated assets.
+        query = "SELECT kind,id,data FROM records WHERE kind='project'"
+        if changed is None and not deliveries_only:
+            query = (
+                "SELECT kind,id,data FROM records WHERE kind IN ('project','scene','motion_scene',"
+                "'sequence','audio_timeline','subtitle_timeline','audition_round') ORDER BY rowid"
+            )
         rows = {(k, i): json.loads(d) for k, i, d in db.execute(query)}
         projects = [v for (k, i), v in rows.items() if k == 'project']
         if len(projects) != 1:
             return {'conflicts': conflicts}
-        outputs = [{'job_id': i, 'path': d['export_path'], 'completed': d.get('export_completed', False)} for (k, i), d in rows.items() if k == 'job' and d.get('export_path')]
-        view('交付/外部交付位置.json', encode(outputs))
+        if changed is None or any(kind == 'job' for kind, _ in changed):
+            outputs = [
+                {'job_id': identity, 'path': target, 'completed': bool(completed)}
+                for identity, target, completed in db.execute(
+                    "SELECT id,json_extract(data,'$.export_path'),json_extract(data,'$.export_completed') "
+                    "FROM records WHERE kind='job' ORDER BY rowid"
+                )
+                if target
+            ]
+            view('交付/外部交付位置.json', encode(outputs))
         if deliveries_only:
             return {'conflicts': conflicts}
         project = projects[0]
-        # This identity file is service-owned; sources and notes use the conflict-preserving view writer.
-        atomic_text(directory / 'project.json', encode({'format': LAYOUT, 'project_id': project['id'], 'name': project['name'], 'description': project.get('description', ''), 'archived': project['archived'], 'database': DATABASE, 'updated_at': project['updated_at']}))
-        works = []
+        if changed is None:
+            # The service owns this manifest. It changes only with project metadata.
+            atomic_text(directory / 'project.json', encode({'format': LAYOUT, 'project_id': project['id'], 'name': project['name'], 'description': project.get('description', ''), 'archived': project['archived'], 'database': DATABASE, 'updated_at': project['updated_at']}))
+        else:
+            for key in changed:
+                if key[0] in ('scene', 'motion_scene', 'sequence', 'audio_timeline', 'subtitle_timeline', 'audition_round'):
+                    row = db.execute('SELECT data FROM records WHERE kind=? AND id=?', key).fetchone()
+                    if row:
+                        rows[key] = json.loads(row[0])
         for (kind, identity), record in rows.items():
             if kind not in ('scene', 'motion_scene'):
                 continue
             history = 'revision' if kind == 'scene' else 'motion_revision'
-            revision = rows.get((history, record['revision_id']))
+            revision = db.execute(
+                "SELECT data FROM records WHERE kind=? AND id=?", (history, record['revision_id'])
+            ).fetchone()
             if not revision:
                 continue
-            spec = revision['scene']
+            spec = json.loads(revision[0])['scene']
             base = '作品/' + label(record['name'], identity)
             extension = 'wgsl' if kind == 'scene' else 'tsx'
             if spec.get("engine") == "python-float-v1":
@@ -358,7 +383,6 @@ def write_views(directory: Path, *, deliveries_only: bool = False) -> dict[str, 
                 view(base + '/附属文件/' + name, content)
             for name, content in spec.get('assets', {}).items():
                 view(base + '/资源/' + name + '.gltf', content)
-            works.append(f"- {record['name']}（{identity[:8]}）")
         if ('sequence', project['id']) in rows:
             view('时间线/序列.json', encode(rows['sequence', project['id']]))
         if ('audio_timeline', project['id']) in rows:
@@ -368,34 +392,57 @@ def write_views(directory: Path, *, deliveries_only: bool = False) -> dict[str, 
         for (kind, identity), record in rows.items():
             if kind == 'audition_round':
                 view('试听/' + label(record['title'], identity) + '/轮次.json', encode(record))
+        if changed is not None and not any(k in ('scene', 'motion_scene') for k, _ in changed):
+            return {'conflicts': conflicts}
+        # Rebuild the complete work list even when only one source was saved.
+        works = [
+            f"- {name}（{identity[:8]}）"
+            for identity, name in db.execute(
+                "SELECT id,json_extract(data,'$.name') FROM records "
+                "WHERE kind IN ('scene','motion_scene') ORDER BY rowid"
+            )
+        ]
         view('项目说明.md', f"# {project['name']}\n\n{project.get('description', '')}\n\n项目 ID：`{project['id']}`\n\n状态：{'已归档' if project['archived'] else '使用中'}\n\n## 作品\n\n" + ('\n'.join(works) or '尚无作品。') + '\n\n## 文件管理\n\nproject.sqlite3 是本项目的数据源，保存全部修订、音频、试听和任务记录。project.json 用于识别项目；目录名可以更改，项目 ID 不变。\n\n作品源码、配置、时间线和轮次 JSON 是便于阅读的当前版本导出；直接修改这些文件不会自动覆盖数据库，刷新时会保留手动编辑并报告冲突。保存作品请使用现有 HTTP/MCP/CLI 修订接口。\n\n整体备份或搬移前请停止服务或使用 export_project_folder 生成一致性副本；运行中复制 SQLite 主文件可能漏掉 WAL 内容。外部交付文件须按“交付/外部交付位置.json”另外备份，缺失文件见迁移清单。凭据和全局模型配置不包含在项目文件夹内。\n')
         for relative in ('素材/图片', '素材/参考资料', '音频/原始素材', '音频/项目音频', '试听', '交付', '.chromascript'):
             safe_path(directory, relative).mkdir(parents=True, exist_ok=True)
     return {'conflicts': conflicts}
 
 
-def after_commit(store: Store, pid: str, changes: list[tuple[str, str]]) -> None:
+def after_commit(store: Store, pid: str, directory: Path, changes: list[tuple[str, str]]) -> None:
     try:
-        with sqlite3.connect(store.path) as db:
-            db.executemany('INSERT INTO record_index VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE SET project_id=excluded.project_id', [(k, i, pid) for k, i in changes])
+        # The connection already resolved its directory. Reuse it across the
+        # index and view refresh rather than reading all manifests per progress tick.
+        with closing(sqlite3.connect(store.path)) as db, db:
+            db.executemany(
+                'INSERT INTO record_index VALUES (?,?,?) ON CONFLICT(kind,id) DO UPDATE '
+                'SET project_id=excluded.project_id WHERE project_id<>excluded.project_id',
+                [(k, i, pid) for k, i in changes],
+            )
         refresh_deliveries = False
         if any(k == 'job' for k, i in changes):
-            directory = store.project_directory(pid)
-            with sqlite3.connect(_project_uri(directory), uri=True) as db:
+            with closing(sqlite3.connect(_project_uri(directory), uri=True)) as db, db:
                 for kind, identity in changes:
                     if kind != 'job':
                         continue
-                    row = db.execute("SELECT data FROM records WHERE kind='job' AND id=?", (identity,)).fetchone()
-                    if not row:
+                    row = db.execute(
+                        "SELECT json_extract(data,'$.export_path'),json_extract(data,'$.status') "
+                        "FROM records WHERE kind='job' AND id=?", (identity,),
+                    ).fetchone()
+                    if not row or not row[0]:
                         continue
-                    job = json.loads(row[0])
-                    output = Path(job.get('export_path') or '/')
-                    if job.get('export_path') and job.get('status') != 'running':
+                    output = Path(row[0])
+                    if row[1] != 'running':
                         refresh_deliveries = True
                     if output.is_relative_to(directory):
-                        db.execute('INSERT INTO delivery_routes VALUES (?,?) ON CONFLICT(job_id) DO UPDATE SET target=excluded.target', (identity, str(output.relative_to(directory))))
-        if any(k in ('project', 'scene', 'motion_scene', 'audio_timeline', 'sequence', 'subtitle_timeline', 'audition_round', 'audio_asset') for k, i in changes):
-            write_views(store.project_directory(pid))
+                        db.execute(
+                            'INSERT INTO delivery_routes VALUES (?,?) ON CONFLICT(job_id) DO UPDATE '
+                            'SET target=excluded.target WHERE target<>excluded.target',
+                            (identity, str(output.relative_to(directory))),
+                        )
+        if any(k == 'project' for k, _ in changes):
+            write_views(directory)
+        elif any(k in ('scene', 'motion_scene', 'audio_timeline', 'sequence', 'subtitle_timeline', 'audition_round') for k, _ in changes):
+            write_views(directory, changed=set(changes))
         elif refresh_deliveries:
             write_views(directory, deliveries_only=True)
     except Exception:
@@ -407,31 +454,49 @@ def after_commit(store: Store, pid: str, changes: list[tuple[str, str]]) -> None
 class ProjectConnection(sqlite3.Connection):
     store: Store
     project_id: str
+    directory: Path
+    track_changes: bool
 
     def __exit__(self, typ: Any, value: Any, traceback: Any) -> Literal[False]:
-        changes = self.execute('SELECT DISTINCT kind,id FROM changed_records').fetchall() if typ is None else []
         try:
+            changes = self.execute('SELECT DISTINCT kind,id FROM changed_records').fetchall() if self.track_changes and typ is None else []
             super().__exit__(typ, value, traceback)
         finally:
             self.close()
         if typ is None and changes:
-            after_commit(self.store, self.project_id, changes)
+            after_commit(self.store, self.project_id, self.directory, changes)
         return False
 
 
-def connect_project(store: Store, pid: str, directory: Path) -> sqlite3.Connection:
+def connect_project(
+    store: Store, pid: str, directory: Path, *, track_changes: bool = True
+) -> sqlite3.Connection:
     try:
         connection = sqlite3.connect(_project_uri(directory), uri=True, timeout=30, factory=ProjectConnection)
     except sqlite3.OperationalError as exc:
         if not (directory / DATABASE).is_file():
             raise ChromaError('project_offline', '项目数据库已离线，请恢复后重试。', project_id=pid) from exc
         raise
-    connection.store, connection.project_id = store, pid
-    # Portable projects may have been created before queue indexes were added.
-    connection.executescript(PROJECT_JOB_INDEXES + '''CREATE TEMP TABLE changed_records(kind TEXT,id TEXT);
+    connection.store, connection.project_id, connection.directory = store, pid, directory
+    connection.track_changes = track_changes
+    try:
+        # Portable projects may predate the indexes. Check the on-disk schema
+        # rather than caching by path, as a restored folder can reuse its name.
+        indexes = connection.execute(
+            "SELECT count(*) FROM sqlite_schema WHERE type='index' AND name IN "
+            "('jobs_by_time','artifacts_by_time','scenes_by_time','revisions_by_time','feedback_by_project')"
+        ).fetchone()[0]
+        if indexes < 5:
+            connection.executescript(PROJECT_JOB_INDEXES)
+        # Catalogue reads and outbox acknowledgements never update records.
+        if track_changes:
+            connection.executescript('''CREATE TEMP TABLE changed_records(kind TEXT,id TEXT);
 CREATE TEMP TRIGGER changed_insert AFTER INSERT ON main.records BEGIN INSERT INTO changed_records VALUES (new.kind,new.id); END;
 CREATE TEMP TRIGGER changed_update AFTER UPDATE ON main.records BEGIN INSERT INTO changed_records VALUES (new.kind,new.id); END;
 ''')
+    except BaseException:
+        connection.close()
+        raise
     return connection
 
 

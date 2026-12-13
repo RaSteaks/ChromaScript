@@ -48,14 +48,13 @@ class Dispatcher:
                 self.wake.wait(0.5 if self.children else 2.0)
 
     def tick(self) -> None:
-        # Recover committed worker signals even when the final HTTP notification
-        # failed and the browser's SSE connection is still healthy.
-        self.store.flush_job_notifications()
         for id, child in list(self.children.items()):
             if child.poll() is not None:
                 del self.children[id]
         running = False
-        jobs, queued = self.store.dispatch_candidates()
+        # The same pass over the project databases also recovers committed
+        # worker signals when the last HTTP notification failed.
+        jobs, queued = self.store.dispatch_candidates(flush_notifications=True)
         for job in jobs:
             alive = False
             try:
