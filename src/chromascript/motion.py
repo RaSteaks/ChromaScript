@@ -435,7 +435,9 @@ def require_motion_renderer(engines: set[str]) -> None:
     raise ChromaError("motion_unavailable", "浏览器作品需要本地动画依赖和渲染浏览器。")
 
 
-def motion_identity() -> dict[str, Any]:
+def _motion_renderer_sha256() -> str:
+    # Keep the same byte order for preview invalidation and frozen deliveries.
+    # A preview needs only this digest, not executable probes or codec discovery.
     digest = hashlib.sha256()
     runtime = motion_runtime_root()
     for path in [
@@ -491,13 +493,18 @@ def motion_identity() -> dict[str, Any]:
         digest.update(path.read_bytes())
     from . import motion_render
 
-    if motion_render.RUNTIME is None:
-        env = motion_environment()
-    else:
-        # Benchmarks must freeze the actual capture driver, even on a host
-        # without Chrome. Spawned producers inherit that same override.
+    if motion_render.RUNTIME is not None:
         digest.update(motion_render.RUNTIME.read_bytes())
-        env = motion_environment(inspect_chrome=False)
+    return digest.hexdigest()
+
+
+def motion_identity() -> dict[str, Any]:
+    from . import motion_render
+
+    # The alternate capture driver also works on a host without Chrome.
+    runtime = motion_runtime_root()
+    renderer_sha256 = _motion_renderer_sha256()
+    env = motion_environment(inspect_chrome=motion_render.RUNTIME is None)
     browser = env["browser"]
     # The lock file cannot freeze system executables. A retry must not publish
     # new pixels/bitstreams under an old Node/FFmpeg identity after an upgrade.
@@ -520,7 +527,7 @@ def motion_identity() -> dict[str, Any]:
     return {
         "numeric_runtime": {name: version(name) for name in ("numpy", "pillow", "wgpu", "OpenImageIO", "opencolorio")},
         "python": platform.python_version(),
-        "renderer_sha256": digest.hexdigest(),
+        "renderer_sha256": renderer_sha256,
         "color_configuration": color_info(),
         "packages": env["packages"],
         "browser": browser,
@@ -536,7 +543,7 @@ def compile_preview(
 ) -> dict[str, Any]:
     # Compilation only handles source as data. User JavaScript executes in an
     # opaque-origin sandbox, never in Node or the authenticated editor document.
-    env = motion_environment()
+    env = motion_environment(inspect_chrome=False)
     if not env["preview_available"]:
         raise ChromaError("motion_unavailable", "动画依赖未安装，请运行 ./install.sh 后重试。")
     runtime = motion_runtime_root()
@@ -574,8 +581,7 @@ class MotionOperations:
     def _motion_scene(
         self, scene_id: str, revision_id: str | None = None
     ) -> tuple[dict[str, Any], MotionSpec, str]:
-        record = self.store.get("motion_scene", scene_id)
-        revision = self.store.get("motion_revision", revision_id or record["revision_id"])
+        record, revision = self.store.work_revision("motion_scene", scene_id, revision_id)
         if revision["scene_id"] != scene_id:
             raise ChromaError("revision_mismatch", "修订版本属于另一个动画。")
         # Historical documents predate engine tags and are unambiguously SDR.
@@ -584,13 +590,17 @@ class MotionOperations:
         return record, MotionSpec.model_validate(source), revision["id"]
 
     @operation(
-        "Discover source engines, native linear Rec.709/BT.2020/AP1/AP0 authoring spaces, color-preserving upgrade operation and agent guide, dependencies and preview/master spaces."
+        "Discover source engines, native linear Rec.709/BT.2020/AP1/AP0 authoring spaces, color-preserving upgrade operation and agent guide, dependencies and preview/master spaces.",
+        serialized=False,
     )
     def get_motion_capabilities(self) -> dict[str, Any]:
         return motion_environment()
 
     @operation(
-        "Discover valid display outputs and float-only ACEScct ProRes 4444 with measured 12-bit capability evidence. Diagnostic failure disables only 4444; SDR screenshots retain their source precision."
+        "Discover valid display outputs and float-only ACEScct ProRes 4444 with measured 12-bit capability evidence. Diagnostic failure disables only 4444; SDR screenshots retain their source precision.",
+        # Each native probe owns a lock and a private scratch directory. Do
+        # not hold up unrelated saves while waiting for a device response.
+        serialized=False,
     )
     def get_motion_delivery_options(
         self, engine: MotionEngine = "three-float-v1"
@@ -698,39 +708,46 @@ class MotionOperations:
             ]
         }
 
-    @operation("List a project's saved HDR and SDR animations with bounded pagination.")
+    @operation(
+        "List saved animations. Set include_metadata=true for each current revision's engine and frame count.",
+        serialized=False,
+    )
     def list_motion_scenes(
-        self, project_id: str, limit: int = 50, offset: int = 0
+        self, project_id: str, limit: int = 50, offset: int = 0, include_metadata: StrictBool = False
     ) -> dict[str, Any]:
         self._motion_project(project_id)
-        if not 1 <= limit <= 200 or offset < 0:
-            raise ChromaError("pagination", "limit must be 1..200 and offset non-negative")
-        values = [s for s in self.store.list("motion_scene") if s["project_id"] == project_id]
-        return {
-            "items": values[offset : offset + limit],
-            "total": len(values),
-            "limit": limit,
-            "offset": offset,
-        }
+        return self.store.scene_page(
+            "motion_scene", project_id, limit, offset, include_metadata=include_metadata
+        )
 
     @operation(
-        "Read current or historical immutable HDR/SDR animation source and its rational timebase."
+        "Read a saved animation. For polling, supply if_revision_id and if_reviewed_at "
+        "to receive unchanged=true while both the source and its attestation match.",
+        serialized=False,
     )
-    def get_motion_scene(self, scene_id: str, revision_id: str | None = None) -> dict[str, Any]:
+    def get_motion_scene(
+        self, scene_id: str, revision_id: str | None = None,
+        if_revision_id: str | None = None, if_reviewed_at: str | None = None,
+    ) -> dict[str, Any]:
+        if (
+            revision_id is None and if_revision_id is not None
+            and self.store.motion_unchanged(scene_id, if_revision_id, if_reviewed_at)
+        ):
+            return {"unchanged": True, "revision_id": if_revision_id}
         record, spec, rid = self._motion_scene(scene_id, revision_id)
         return {
             "record": record, "scene": spec.model_dump(), "revision_id": rid,
-            "color_review": self._motion_color_review(spec, rid),
+            "color_review": self._motion_color_review(spec, rid, record["project_id"]),
         }
 
-    def _motion_color_review(self, spec: MotionSpec, rid: str) -> dict[str, Any]:
-        # An attestation applies to one immutable revision, never inferred from HDR pixels.
-        try:
-            review = self.store.get("motion_color_review", rid)
-        except ChromaError as exc:
-            if exc.as_dict()["code"] != "not_found":
-                raise
-            review = None
+    def _motion_color_review(self, spec: MotionSpec, rid: str, project_id: str) -> dict[str, Any]:
+        # Most revisions have no attestation. Absence in the revision's own
+        # database is definitive and must not trigger a workspace-wide search.
+        with self.store.connect(project_id, track_changes=False) as db:
+            row = db.execute(
+                "SELECT data FROM records WHERE kind='motion_color_review' AND id=?", (rid,),
+            ).fetchone()
+        review = json.loads(row[0]) if row else None
         digest = spec.source_digest()
         if review and review.get("source_sha256") == digest:
             return review
@@ -911,7 +928,7 @@ class MotionOperations:
         if spec.engine == "python-float-v1":
             raise ChromaError("motion_preview", "Python 动画请调用 render_motion_frame 获取后端 PNG 预览。")
         source = canonical(spec.model_dump())
-        result = compile_preview(source, motion_identity()["renderer_sha256"], hdr_preview)
+        result = compile_preview(source, _motion_renderer_sha256(), hdr_preview)
         # Cached compilation gets a fresh bridge identity on every mount, so retry
         # cannot collide with the still-mounted previous successful picture.
         channel = identifier()
@@ -1141,7 +1158,7 @@ class MotionOperations:
             "storage_layout": DESTINATION_LAYOUT,
             # Persist the volume identity so remounts cannot redirect a frozen job.
             "destination_volume": volume_identity(destination),
-            "source_color_review": self._motion_color_review(spec, rid),
+            "source_color_review": self._motion_color_review(spec, rid, record["project_id"]),
         }
         # Dynamic free space is never part of an idempotent render's identity.
         if sample:

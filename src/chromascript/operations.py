@@ -50,12 +50,17 @@ def operation(description: str, *, serialized: bool = True) -> Callable[..., Any
     return decorate
 
 
-def execute(service: Any, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def execute(service: Any, name: str, arguments: dict[str, Any] | BaseModel) -> dict[str, Any]:
     op = REGISTRY.get(name.removeprefix("chromascript."))
     if not op:
         raise ChromaError("unknown_operation", f"Unknown operation: {name}")
     try:
-        request = op.input_model.model_validate(arguments)
+        # FastAPI has already validated this exact registry model, including
+        # omitted fields. Do not dump/reparse large source graphs and assets.
+        request = (
+            arguments if isinstance(arguments, op.input_model)
+            else op.input_model.model_validate(arguments)
+        )
     except ValidationError as exc:
         if op.name in {"generate_speech", "get_speech_config", "get_speech_request", "generate_music", "analyze_media"}:
             # Do not echo private scripts or credentials mistakenly supplied as fields.
@@ -84,9 +89,14 @@ def _input_schema(model: type[BaseModel]) -> dict[str, Any]:
     return model.model_json_schema()
 
 
-def catalogue() -> list[dict[str, Any]]:
-    # Load registration lazily so schema discovery also works without the HTTP app.
+def load_registry() -> None:
+    # MCP registers the typed models directly. Only HTTP/CLI catalogue readers
+    # need to materialize a second representation of every model as JSON Schema.
     importlib.import_module("chromascript.service")
+
+
+def catalogue() -> list[dict[str, Any]]:
+    load_registry()
     return [
         {
             "name": "chromascript." + op.name,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -124,59 +125,76 @@ class SequenceOperations:
         raise NotImplementedError
 
     @operation(
-        "Read the saved video sequence and current metadata for each distinct referenced work.",
+        "Read the saved sequence and referenced work metadata. Pass the last version as "
+        "if_version to receive unchanged=true when the timeline and work revisions match.",
         serialized=False,
     )
-    def get_project_sequence(self, project_id: str) -> dict[str, Any]:
+    def get_project_sequence(
+        self, project_id: str, if_version: str | None = None
+    ) -> dict[str, Any]:
         self.project(project_id)
-        with self.store.connect(project_id) as db:
-            # All pointers and metadata belong to one snapshot even while another daemon saves.
+        with self.store.connect(project_id, track_changes=False) as db:
             db.execute("BEGIN")
             record = read_sequence(db, project_id)
-            works = {}
-            for kind, identity in dict.fromkeys(
+            # The sequence can stay unchanged while another client saves a work.
+            # Join the distinct pointers in one snapshot, without inspecting the
+            # potentially large source/asset JSON until a revision changes.
+            refs = list(dict.fromkeys(
                 (c["work"]["kind"], c["work"]["id"]) for c in _clips(record)
-            ):
-                row = db.execute(
-                    """
-                    SELECT json_extract(w.data,'$.name'), r.id, json_extract(r.data,'$.scene.engine'),
-                        json_extract(r.data,'$.scene.frames'), json_extract(r.data,'$.scene.fps'),
-                        json_extract(r.data,'$.scene.width'), json_extract(r.data,'$.scene.height')
-                    FROM records w JOIN records r ON r.kind=? AND r.id=json_extract(w.data,'$.revision_id')
-                    WHERE w.kind=? AND w.id=? AND json_extract(w.data,'$.project_id')=?
+            ))
+            pointers = db.execute(
+                """
+                SELECT json_extract(ref.value,'$[0]'), json_extract(ref.value,'$[1]'),
+                       json_extract(w.data,'$.name'), r.id
+                FROM json_each(?) ref
+                LEFT JOIN records w ON w.kind=json_extract(ref.value,'$[0]')
+                    AND w.id=json_extract(ref.value,'$[1]')
+                    AND json_extract(w.data,'$.project_id')=?
+                LEFT JOIN records r ON r.kind=json_extract(ref.value,'$[2]')
+                    AND r.id=json_extract(w.data,'$.revision_id')
+                ORDER BY ref.key
                 """,
-                    (_history(kind), kind, identity, project_id),
-                ).fetchone()
-                name, rid, engine, frames, fps, width, height = row or (
-                    identity,
-                    "",
-                    "unknown",
-                    None,
-                    None,
-                    None,
-                    None,
+                (canonical([(kind, identity, _history(kind)) for kind, identity in refs]), project_id),
+            ).fetchall()
+            version = hashlib.sha256(
+                canonical((project_id, record["revision_id"], pointers)).encode()
+            ).hexdigest()
+            if version == if_version:
+                return {"unchanged": True, "version": version}
+
+            revisions = [rid for kind, _, _, rid in pointers if kind == "motion_scene" and rid]
+            metadata = {
+                rid: (engine, frames, fps, width, height)
+                for rid, engine, frames, fps, width, height in db.execute(
+                    """
+                    SELECT id, json_extract(data,'$.scene.engine'), json_extract(data,'$.scene.frames'),
+                           json_extract(data,'$.scene.fps'), json_extract(data,'$.scene.width'),
+                           json_extract(data,'$.scene.height')
+                    FROM records WHERE kind='motion_revision' AND id IN (SELECT value FROM json_each(?))
+                    """,
+                    (canonical(revisions),),
                 )
-                rate = json.loads(fps) if fps else None
-                if rate:
-                    rate.pop("schema_version", None)
-                # Untagged motion revisions predate the float engine. Match
-                # get_motion_scene and the compositor without rewriting history.
-                if kind == "motion_scene" and engine is None:
-                    engine = "remotion-sdr-v1"
-                # WGSL works have no intrinsic duration, size or frame rate; the sequence samples them.
-                works[f"{kind}:{identity}"] = {
-                    "kind": kind,
-                    "id": identity,
-                    "name": name,
-                    "revision_id": rid,
-                    "engine": "wgsl" if row and kind == "scene" else engine,
-                    "frames": frames,
-                    "fps": rate,
-                    "width": width,
-                    "height": height,
-                    "missing": row is None,
-                }
-        return {**record, "works": works}
+            }
+        works = {}
+        for kind, identity, name, rid in pointers:
+            engine, frames, fps, width, height = metadata.get(rid, (None, None, None, None, None))
+            rate = json.loads(fps) if fps else None
+            if rate:
+                rate.pop("schema_version", None)
+            # Untagged historical motion revisions are SDR. WGSL dimensions
+            # and timebase are supplied by the timeline.
+            if rid is None:
+                engine = "unknown"
+            elif kind == "scene":
+                engine = "wgsl"
+            elif engine is None:
+                engine = "remotion-sdr-v1"
+            works[f"{kind}:{identity}"] = {
+                "kind": kind, "id": identity, "name": name if rid else identity,
+                "revision_id": rid or "", "engine": engine, "frames": frames,
+                "fps": rate, "width": width, "height": height, "missing": rid is None,
+            }
+        return {**record, "works": works, "version": version}
 
     @operation("Replace a project's video sequence at expected_revision_id (initially 0).")
     def set_project_sequence(
@@ -349,7 +367,11 @@ class SequenceOperations:
             self.feedback_condition.notify_all()
         return item
 
-    @operation("List saved clip feedback in this project, newest first.", serialized=False)
+    @operation(
+        "List saved clip feedback, newest first. On the first page, pass if_version='' "
+        "for a version of the filtered list, then reuse it to receive unchanged=true.",
+        serialized=False,
+    )
     def list_clip_feedback(
         self,
         project_id: str,
@@ -357,6 +379,7 @@ class SequenceOperations:
         clip_id: ClipId | None = None,
         limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
         offset: Frame = 0,
+        if_version: str | None = None,
     ) -> dict[str, Any]:
         self.project(project_id)
         where = "kind='clip_feedback' AND json_extract(data,'$.project_id')=?"
@@ -367,15 +390,32 @@ class SequenceOperations:
         if clip_id is not None:
             where += " AND json_extract(data,'$.clip_id')=?"
             params.append(clip_id)
-        with self.store.connect(project_id) as db:
+        version = None
+        with self.store.connect(project_id, track_changes=False) as db:
             db.execute("BEGIN")
-            total = db.execute(f"SELECT count(*) FROM records WHERE {where}", params).fetchone()[0]
+            if offset == 0 and if_version is not None:
+                # The creation watermark alone misses acknowledgements, edits
+                # and status changes. All update paths also advance updated_at.
+                digest = hashlib.sha256(canonical((project_id, status, clip_id)).encode())
+                total = 0
+                for row in db.execute(
+                    f"SELECT id,json_extract(data,'$.updated_at') FROM records WHERE {where} "
+                    "ORDER BY json_extract(data,'$.seq') DESC", params,
+                ):
+                    digest.update(canonical(row).encode())
+                    total += 1
+                version = digest.hexdigest()
+                if version == if_version:
+                    return {"unchanged": True, "version": version}
+            else:
+                total = db.execute(f"SELECT count(*) FROM records WHERE {where}", params).fetchone()[0]
             rows = db.execute(
                 f"SELECT data FROM records WHERE {where} ORDER BY json_extract(data,'$.seq') DESC LIMIT ? OFFSET ?",
                 (*params, limit, min(offset, total)),
             ).fetchall()
         return {
             "items": [json.loads(row[0]) for row in rows],
+            **({"version": version} if version is not None else {}),
             "total": total,
             "limit": limit,
             "offset": offset,

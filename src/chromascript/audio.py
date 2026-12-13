@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
+from collections import Counter
 from contextlib import ExitStack
 from fractions import Fraction
 from pathlib import Path
@@ -721,15 +722,22 @@ class AudioOperations:
         }
 
     @operation(
-        "List a project's audio asset summaries and revisioned timeline. Default omits probe/score/raw logs; include_metadata=true returns full assets. get_artifact(asset_id) reads one full asset."
+        "List a project's audio asset summaries and revisioned timeline. Default omits probe/score/raw logs; include_metadata=true returns full assets. get_artifact(asset_id) reads one full asset. "
+        "Timeline monitors may send if_timeline_revision_id to skip the asset list when the timeline is unchanged."
     )
     def get_project_audio(
         self, project_id: str,
         include_metadata: Annotated[bool, Field(strict=True)] = False,
         include_usage: Annotated[bool, Field(strict=True)] = False,
+        if_timeline_revision_id: str | None = None,
     ) -> dict[str, Any]:
         self._audio_project(project_id)
-        assets = [a for a in self.store.list("audio_asset") if a["project_id"] == project_id]
+        timeline = read_timeline(self.store, project_id)
+        # Asset browsing must still notice newly imported, unused assets. Only
+        # timeline consumers explicitly opt into the revision shortcut.
+        if if_timeline_revision_id == timeline["revision_id"] and not (include_usage or include_metadata):
+            return {"unchanged": True, "revision_id": timeline["revision_id"]}
+        assets = self.store.list("audio_asset", project_id=project_id)
         if not include_metadata:
             # Listing/polling must not replicate full scores, ffprobe records and
             # raw loudness logs for every revision. Preserve UI clipping warnings.
@@ -750,15 +758,19 @@ class AudioOperations:
         if include_usage:
             # Expensive usage discovery is opt-in for the material browser, never
             # repeated by the two-second saved-track preview poll.
-            rounds = [r for r in self.store.list("audition_round") if r["project_id"] == project_id]
-            clips = read_timeline(self.store, project_id)["timeline"]["clips"]
+            rounds = self.store.list("audition_round", project_id=project_id)
+            # A round using one asset twice still counts as one audition.
+            auditions = Counter(
+                asset_id for r in rounds for asset_id in {c["asset_id"] for c in r["candidates"]}
+            )
+            clip_counts = Counter(c["asset_id"] for c in timeline["timeline"]["clips"])
             for asset in assets:
                 asset["usage"] = {
-                    "auditions": sum(any(c["asset_id"] == asset["id"] for c in r["candidates"]) for r in rounds),
-                    "timeline_clips": sum(c["asset_id"] == asset["id"] for c in clips),
+                    "auditions": auditions[asset["id"]],
+                    "timeline_clips": clip_counts[asset["id"]],
                 }
         return {
-            **read_timeline(self.store, project_id), "assets": assets,
+            **timeline, "assets": assets,
             "includes_metadata": include_metadata,
         }
 

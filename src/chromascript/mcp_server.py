@@ -18,7 +18,7 @@ from pydantic import BaseModel, ValidationError
 
 from .documentation import DOCUMENTS
 from .errors import ChromaError
-from .operations import REGISTRY, catalogue
+from .operations import REGISTRY, load_registry
 from .runtime import endpoint, ensure_daemon, operation_timeout, verify_health
 
 
@@ -199,7 +199,7 @@ def create_mcp(root: Path, *, claude_channel: bool = False, autostart: bool = Fa
             invoke
         )
 
-    catalogue()
+    load_registry()
     for op in REGISTRY.values():
         register(op.name, op.input_model, op.description)
 

@@ -265,7 +265,9 @@ class AuditionOperations:
         self.store.get("project", project_id)
         if not 1 <= limit <= 100 or offset < 0:
             raise ChromaError("pagination", "分页范围无效。")
-        records = [r for r in self.store.list("audition_round") if r["project_id"] == project_id and (include_archived or not r["archived"])]
+        records = self.store.list("audition_round", project_id=project_id)
+        if not include_archived:
+            records = [r for r in records if not r["archived"]]
         return {"items": [public_round(r) for r in records[offset:offset + limit]], "total": len(records), "limit": limit, "offset": offset}
 
     @operation("Save one reviewer's candidate feedback with a round revision check. Names identify local reviewers, not authenticated identities. Scores: reading/quality/emotion/concept/repeat, 1–5, higher is better.")

@@ -26,7 +26,7 @@ from .audio import AudioTimeline, freeze_audio
 from .audio_review import AudioReviewOperations, review_capabilities
 from .auditions import AuditionOperations
 from .cloud_music import CloudMusicOperations, music_configuration
-from .color import color_info, transform, video_tag_issue
+from .color import color_config_digest, color_info, transform, video_tag_issue
 from .desktop import choose_directory, directory_picker_available, open_directory
 from .encoding import available_encoders, pixel_format_info, probe
 from .environment import runtime_identity
@@ -137,8 +137,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     def scene(
         self, id: str, revision_id: str | None = None
     ) -> tuple[dict[str, Any], SceneSpec, str]:
-        record = self.store.get("scene", id)
-        rev = self.store.get("revision", revision_id or record["revision_id"])
+        record, rev = self.store.work_revision("scene", id, revision_id)
         if rev["scene_id"] != id:
             raise ChromaError("revision_mismatch", "Revision belongs to another scene")
         return record, SceneSpec.model_validate(rev["scene"]), rev["id"]
@@ -150,7 +149,8 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     def _preset_payload(self, id: str) -> dict[str, Any]:
         # Read/export must remain available when a historical preset no longer
         # satisfies current output constraints; never silently rewrite saved data.
-        return builtins()[id].model_dump() if id in builtins() else self.store.get("preset", id)
+        preset = builtins().get(id)
+        return preset.model_dump() if preset is not None else self.store.get("preset", id)
 
     def page(self, values: list[dict[str, Any]], limit: int, offset: int) -> dict[str, Any]:
         if not 1 <= limit <= 200 or offset < 0:
@@ -162,9 +162,13 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
             "limit": limit,
         }
 
-    @operation("Query GPU, formats, output sizes, frame rates, and all callable operations.", serialized=False)
-    def get_capabilities(self) -> dict[str, Any]:
-        return {
+    @operation(
+        "Query GPU, formats, output sizes, frame rates and callable operations. "
+        "Use compact=true for editor startup without the tool catalogue or media discovery.",
+        serialized=False,
+    )
+    def get_capabilities(self, compact: StrictBool = False) -> dict[str, Any]:
+        editor = {
             "version": "0.1.0",
             "executable": str(Path(sys.executable).with_name("chromascript")),
             "workspace": str(self.store.root),
@@ -176,6 +180,14 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
                 "directory_picker": directory_picker_available(),
             },
             "gpu": self.renderer.info,
+            "resolutions": RESOLUTIONS,
+            "frame_rates": FRAME_RATES,
+            "color": color_info(),
+        }
+        if compact:
+            return editor
+        return {
+            **editor,
             "subtitles": {
                 "languages": ["zh", "en", "zh-en"], "format": "srt", "encoding": "utf-8",
                 "read_operation": "chromascript.get_project_subtitles",
@@ -200,12 +212,9 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
                       "managed_directory": str(self.store.root / "audio"),
                       "web_preview_audio": True},
             "encoders": sorted(available_encoders()),
-            "resolutions": RESOLUTIONS,
-            "frame_rates": FRAME_RATES,
             "render_precision": "float32",
             "samples": [1, 4, 16],
             "operations": catalogue(),
-            "color": color_info(),
             "limits": {"max_dimension": 8192, "max_frames": 216000},
             "acceptance_target": {"width": 3840, "height": 2160, "fps": "60/1", "frames": 300},
         }
@@ -310,24 +319,26 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
     def list_projects(
         self, include_archived: bool = False, limit: int = 50, offset: int = 0
     ) -> dict[str, Any]:
-        return self.page(
-            [p for p in self.store.list("project") if include_archived or not p["archived"]],
-            limit,
-            offset,
-        )
+        return self.store.project_page(include_archived, limit, offset)
 
-    @operation("Read project, scenes, and default color pipeline.")
-    def get_project(self, project_id: str) -> dict[str, Any]:
+    def _project_pipeline(self, project_id: str) -> dict[str, Any]:
         try:
-            pipeline = self.store.get("pipeline", project_id)
-        except ChromaError:
-            pipeline = ColorPipeline().model_dump()
+            return self.store.get("pipeline", project_id)
+        except ChromaError as exc:
+            if exc.code != "not_found":
+                raise
+            return ColorPipeline().model_dump()
+
+    @operation("Read project, scenes, and default color pipeline. Omit audio for library-only reads with include_audio=false.")
+    def get_project(self, project_id: str, include_audio: StrictBool = True) -> dict[str, Any]:
+        project = self.project(project_id)
+        directory = self.store.project_directory(project_id) if self.store.partitioned else None
         return {
-            "project": self.project(project_id),
-            "scenes": [s for s in self.store.list("scene") if s["project_id"] == project_id],
-            "color_pipeline": pipeline,
-            "audio": self.get_project_audio(project_id),
-            "storage": {"directory": str(self.store.project_directory(project_id)), "default_delivery_directory": str(self.store.project_directory(project_id) / "交付")} if self.store.partitioned else None,
+            "project": project,
+            "scenes": self.store.list("scene", project_id=project_id),
+            "color_pipeline": self._project_pipeline(project_id),
+            **({"audio": self.get_project_audio(project_id)} if include_audio else {}),
+            "storage": {"directory": str(directory), "default_delivery_directory": str(directory / "交付")} if directory else None,
         }
 
     @operation("Update project name and description.")
@@ -367,15 +378,13 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         self.store.prepare_project(clone.model_dump())
         rows = [
             ("project", pid, canonical(clone.model_dump())),
-            ("pipeline", pid, canonical(self.get_project(project_id)["color_pipeline"])),
+            ("pipeline", pid, canonical(self._project_pipeline(project_id))),
         ]
         # Clone only current source revisions. Review attestations belong to the
         # original revision, and render jobs/artifacts must not move to a new owner.
         work_ids: dict[tuple[str, str], str] = {}
         for kind, history in (("scene", "revision"), ("motion_scene", "motion_revision")):
-            for scene in self.store.list(kind):
-                if scene["project_id"] != project_id:
-                    continue
+            for scene in self.store.list(kind, project_id=project_id):
                 _, spec, _ = (
                     self.scene(scene["id"]) if kind == "scene" else self._motion_scene(scene["id"])
                 )
@@ -593,7 +602,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         )
         return self.get_scene(sid)
 
-    @operation("Read current or historical scene code, parameter values, and revision ID.")
+    @operation("Read current or historical scene code, parameter values, and revision ID.", serialized=False)
     def get_scene(self, scene_id: str, revision_id: str | None = None) -> dict[str, Any]:
         record, spec, rid = self.scene(scene_id, revision_id)
         return {"record": record, "scene": spec.model_dump(), "revision_id": rid}
@@ -633,16 +642,8 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
 
     @operation("List immutable scene revisions.")
     def list_revisions(self, scene_id: str, limit: int = 50, offset: int = 0) -> dict[str, Any]:
-        self.scene(scene_id)
-        return self.page(
-            [
-                {k: v for k, v in r.items() if k != "scene"}
-                for r in self.store.list("revision")
-                if r["scene_id"] == scene_id
-            ],
-            limit,
-            offset,
-        )
+        record = self.store.get("scene", scene_id)
+        return self.store.revision_page(scene_id, limit, offset, project_id=record["project_id"])
 
     @operation("Restore a historical scene as a new revision.")
     def restore_revision(
@@ -729,7 +730,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
             "colors": values.reshape(-1, 3).tolist(),
             "source": source,
             "output": output,
-            "config": color_info()["sha256"],
+            "config": color_config_digest(),
         }
 
     @operation("Validate pipeline with neutral and high-exposure reference values.")
@@ -1179,9 +1180,10 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
 
     @operation("Read durable progress, errors, and artifact IDs.", serialized=False)
     def get_job(self, job_id: str) -> dict[str, Any]:
+        job = self.store.get("job", job_id)
         return {
-            "job": self.store.get("job", job_id),
-            "artifacts": self.store.job_artifacts(job_id),
+            "job": job,
+            "artifacts": self.store.job_artifacts(job_id, project_id=job.get("project_id")),
         }
 
     @operation("Read a bounded tail of the worker log.")
@@ -1237,7 +1239,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
             raise ChromaError(
                 "runtime_changed", "Renderer or dependencies changed; submit a new job"
             )
-        if color_info()["sha256"] != snapshot["color_configuration"]["sha256"]:
+        if color_config_digest() != snapshot["color_configuration"]["sha256"]:
             raise ChromaError("config_changed", "Installed color configuration changed")
         self.store.update(
             "job",
@@ -1478,9 +1480,7 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         from .delivery import delivery_options
 
         record, _, _ = self.scene(scene_id)
-        output = ColorPipeline.model_validate(
-            self.get_project(record["project_id"])["color_pipeline"]
-        ).output
+        output = ColorPipeline.model_validate(self._project_pipeline(record["project_id"])).output
         # Keep established preset identities for existing project defaults.
         selected = {
             "ACEScg": "exr-16-zip",

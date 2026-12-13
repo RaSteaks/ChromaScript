@@ -205,8 +205,10 @@ def create_app(
 
     @app.get("/api/session")
     def session():
-        response = JSONResponse({"token": token, "workspace": str(root), "adaptive_preview": True},
-                                headers={"Cache-Control": "no-store"})
+        response = JSONResponse(
+            {"token": token, "workspace": str(root), "adaptive_preview": True, "compact_reads": True},
+            headers={"Cache-Control": "no-store"},
+        )
         response.set_cookie(media_cookie, token, httponly=True, samesite="strict")
         return response
 
@@ -227,7 +229,7 @@ def create_app(
     async def notify_jobs(request: Request):
         try:
             model = REGISTRY["get_job"].input_model.model_validate(await request.json())
-            job = await run_in_threadpool(service.store.get, "job", model.model_dump()["job_id"])
+            job = await run_in_threadpool(service.store.job_signal, model.model_dump()["job_id"])
             job_events.publish(job)
             if job.get("status") != "running":
                 app.state.dispatcher.wake.set()
@@ -283,9 +285,7 @@ def create_app(
                             "X-Width": str(image.shape[1]), "X-Height": str(image.shape[0]),
                             "Cache-Control": "no-store",
                         })
-                # Preserve omitted fields across revalidation so format defaults
-                # cannot override an explicit gamut/transfer request.
-                return execute(service, name, request.model_dump(mode="json", exclude_unset=True))
+                return execute(service, name, request)
             except ChromaError as exc:
                 return JSONResponse({"error": exc.as_dict()}, status_code=400)
             except (ValidationError, ValueError) as exc:
