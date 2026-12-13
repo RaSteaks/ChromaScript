@@ -277,6 +277,7 @@ impl Worker {
     }
 
     fn fail(&mut self, failure: Failure) {
+        self.feed = None;
         self.editor_deadline = None;
         let shell = self.app.state::<Shell>();
         shell
@@ -295,7 +296,7 @@ impl Worker {
                 }
             }
         }
-        Tracker::progress(&self.app, None);
+        self.tracker.progress(&self.app, None);
     }
 
     fn bind_origin(&self, port: u16) -> Result<bool, Failure> {
@@ -484,6 +485,7 @@ impl Worker {
     }
 
     fn recover(&mut self, port: u16, automatic: bool) -> Result<(), Failure> {
+        self.feed = None;
         self.editor_deadline = None;
         *self.app.state::<Shell>().endpoint.write().unwrap() = None;
         self.phase("health");
@@ -537,40 +539,20 @@ impl Worker {
             }
         }
         if self.editor_deadline.is_none() && now >= self.next_jobs {
-            let ids = if ep.job_summaries {
-                let feed = self
-                    .feed
-                    .get_or_insert_with(|| jobs::Feed::subscribe(ep.clone()));
-                match feed.changes() {
-                    Ok(None) => return Ok(()),
-                    Ok(Some(ids)) => ids,
-                    Err(_) => {
-                        self.feed = None;
-                        self.next_jobs = now + Duration::from_secs(2);
-                        return Ok(());
-                    }
-                }
-            } else {
-                // Older protocol-1 daemons have no compact status query.
-                Vec::new()
-            };
-            match jobs::list(&ep, &self.client, false, &ids) {
-                Ok(jobs) => {
-                    self.tracker.update(&self.app, &jobs, ids.is_empty());
+            let feed = self
+                .feed
+                .get_or_insert_with(|| jobs::Feed::subscribe(ep.clone()));
+            match feed.read() {
+                Ok(update) => {
+                    self.tracker.update(&self.app, &update.jobs, update.full);
                     if ep.job_summaries {
-                        jobs::notify_editor(&self.app, &jobs, ids.is_empty());
+                        jobs::notify_editor(&self.app, &update.jobs, update.full);
                     }
-                    self.next_jobs = now
-                        + if ep.job_summaries {
-                            Duration::from_millis(300)
-                        } else if jobs::any_active(&jobs) {
-                            Duration::from_secs(1)
-                        } else {
-                            Duration::from_secs(5)
-                        };
                 }
-                Err(_) => {
-                    // Re-subscription requests reconciliation even if no further jobs change.
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // A new subscription starts with a reconciliation, including
+                    // short jobs that completed while the stream was down.
                     self.feed = None;
                     self.next_jobs = now + Duration::from_secs(2);
                 }
@@ -597,7 +579,7 @@ impl Worker {
             return Ok(false);
         }
         let items = match &self.current {
-            Some(ep) => match jobs::list(ep, &self.client, true, &[]) {
+            Some(ep) => match jobs::active(ep, &self.client) {
                 Ok(items) => items,
                 Err(_) => {
                     // If the daemon cannot report its queue, preserve it instead of guessing it is idle.
@@ -629,7 +611,7 @@ impl Worker {
                     }
                     // A CLI/MCP client can submit or resume work during the
                     // confirmation dialog. Do not stop or silently cancel it.
-                    if jobs::any_active(&jobs::list(ep, &self.client, true, &[])?) {
+                    if jobs::any_active(&jobs::active(ep, &self.client)?) {
                         return Err("仍有排队或运行中的任务，已保留服务。请检查队列后重试。".into());
                     }
                 }

@@ -7,9 +7,10 @@ use std::{
     path::Path,
     sync::{
         mpsc::{self, Receiver, TryRecvError},
-        Arc,
+        Arc, Weak,
     },
     thread,
+    time::Duration,
 };
 use tauri::{
     window::{ProgressBarState, ProgressBarStatus},
@@ -56,11 +57,24 @@ pub(crate) fn any_active(jobs: &[Job]) -> bool {
     jobs.iter().any(Job::active)
 }
 
-pub fn list(
+pub fn active(endpoint: &Endpoint, client: &ureq::Agent) -> Result<Vec<Job>, String> {
+    // Exit always reads authoritative state, independent of background updates.
+    list(endpoint, client, true, &[], || true)
+}
+
+#[derive(Deserialize, Eq, Hash, PartialEq)]
+struct Changed {
+    job_id: String,
+    #[serde(default)]
+    project_id: String,
+}
+
+fn list(
     endpoint: &Endpoint,
     client: &ureq::Agent,
     active_only: bool,
-    ids: &[String],
+    changes: &[Changed],
+    current: impl Fn() -> bool,
 ) -> Result<Vec<Job>, String> {
     #[derive(Deserialize)]
     struct Page {
@@ -68,14 +82,14 @@ pub fn list(
         total: usize,
     }
     let mut jobs = Vec::new();
-    if endpoint.job_cursor && ids.is_empty() {
+    if endpoint.job_cursor && changes.is_empty() {
         #[derive(Deserialize)]
         struct Scan {
             items: Vec<Job>,
             next_cursor: Option<(String, String)>,
         }
         let mut cursor = None;
-        loop {
+        while current() {
             let page: Scan = endpoint.operation(
                 client,
                 "list_job_summaries",
@@ -90,15 +104,23 @@ pub fn list(
             }
             cursor = Some(next);
         }
+        return Err("工作区已切换".into());
     }
     // Legacy services only support offsets. Page the unfiltered history so
     // jobs finishing mid-scan do not move later active entries past the offset.
-    loop {
+    while current() {
         let mut args = json!({"limit":200,"offset":jobs.len()});
         if endpoint.job_summaries {
             args["summary"] = json!(true);
-            if !ids.is_empty() {
-                args["job_ids"] = json!(ids);
+            if let Some(first) = changes.first() {
+                args["job_ids"] = json!(changes.iter().map(|c| &c.job_id).collect::<Vec<_>>());
+                // Tile updates normally belong to one project. A mixed batch
+                // or a legacy signal still uses the workspace-wide lookup.
+                if !first.project_id.is_empty()
+                    && changes.iter().all(|c| c.project_id == first.project_id)
+                {
+                    args["project_id"] = json!(first.project_id);
+                }
             }
         }
         let page: Page = endpoint.operation(client, "list_jobs", args)?;
@@ -111,67 +133,99 @@ pub fn list(
             return Ok(jobs);
         }
     }
+    Err("工作区已切换".into())
 }
 
-/// A bounded inbox belongs to one verified endpoint. Dropping it on reconnect
-/// isolates late notifications from the previous daemon or workspace.
+pub struct Update {
+    pub jobs: Vec<Job>,
+    pub full: bool,
+}
+
+/// The supervisor only receives finished reads. Scanning a large workspace
+/// must never hold up health checks, window actions or service recovery.
 pub struct Feed {
-    messages: Receiver<Option<String>>,
-    // The next heartbeat also closes an idle reader after a service change.
+    updates: Receiver<Update>,
     _lifetime: Arc<()>,
+}
+
+fn stream_changes(endpoint: Endpoint, live: Weak<()>) -> Receiver<Option<Changed>> {
+    let (sender, receiver) = mpsc::sync_channel(128);
+    thread::spawn(move || {
+        let Ok(body) = endpoint.job_events() else {
+            return;
+        };
+        for line in BufReader::new(body.into_reader()).lines() {
+            let Ok(line) = line else { break };
+            if live.upgrade().is_none() {
+                break;
+            }
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
+            let Ok(event) = serde_json::from_str::<Option<Changed>>(data) else {
+                break;
+            };
+            if sender.send(event).is_err() {
+                break;
+            }
+        }
+    });
+    receiver
 }
 
 impl Feed {
     pub fn subscribe(endpoint: Endpoint) -> Self {
-        #[derive(Deserialize)]
-        struct Changed {
-            job_id: String,
-        }
-        let (tx, rx) = mpsc::sync_channel(128);
         let lifetime = Arc::new(());
         let live = Arc::downgrade(&lifetime);
+        let (tx, updates) = mpsc::sync_channel(1);
         thread::spawn(move || {
-            let Ok(body) = endpoint.job_events() else {
-                return;
-            };
-            for line in BufReader::new(body.into_reader()).lines() {
-                let Ok(line) = line else { break };
-                if live.upgrade().is_none() {
+            let client = crate::daemon::client();
+            let changes = endpoint
+                .job_summaries
+                .then(|| stream_changes(endpoint.clone(), live.clone()));
+            while live.upgrade().is_some() {
+                let batch = if let Some(rx) = &changes {
+                    // Block without polling when idle. The initial null or a
+                    // queue overflow supersedes all earlier invalidations.
+                    let Ok(first) = rx.recv() else { break };
+                    let mut unique = HashSet::new();
+                    for item in std::iter::once(first).chain(rx.try_iter().take(127)) {
+                        let Some(event) = item else {
+                            unique.clear();
+                            break;
+                        };
+                        unique.insert(event);
+                    }
+                    unique.into_iter().collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                let Ok(jobs) = list(&endpoint, &client, false, &batch, || live.upgrade().is_some())
+                else {
+                    break;
+                };
+                let interval = if changes.is_some() {
+                    Duration::from_millis(200)
+                } else if any_active(&jobs) {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::from_secs(5)
+                };
+                let full = batch.is_empty();
+                if tx.send(Update { jobs, full }).is_err() {
                     break;
                 }
-                let Some(data) = line.strip_prefix("data: ") else {
-                    continue;
-                };
-                let Ok(event) = serde_json::from_str::<Option<Changed>>(data) else {
-                    break;
-                };
-                if tx.send(event.map(|e| e.job_id)).is_err() {
-                    break;
-                }
+                thread::sleep(interval);
             }
         });
         Self {
-            messages: rx,
+            updates,
             _lifetime: lifetime,
         }
     }
 
-    // The daemon subscribes before sending null, both initially and on overflow.
-    // Empty IDs mean reconcile the complete status set, including short jobs.
-    pub fn changes(&self) -> Result<Option<Vec<String>>, TryRecvError> {
-        let mut ids = HashSet::new();
-        for _ in 0..128 {
-            match self.messages.try_recv() {
-                Ok(None) => return Ok(Some(Vec::new())),
-                Ok(Some(id)) => {
-                    ids.insert(id);
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) if !ids.is_empty() => break,
-                Err(e) => return Err(e),
-            }
-        }
-        Ok((!ids.is_empty()).then(|| ids.into_iter().collect()))
+    pub fn read(&self) -> Result<Update, TryRecvError> {
+        self.updates.try_recv()
     }
 }
 
@@ -194,6 +248,7 @@ pub fn notify_editor(app: &AppHandle, jobs: &[Job], reconcile: bool) {
 pub struct Tracker {
     previous: Option<HashMap<String, String>>,
     running: HashMap<String, f64>,
+    displayed: Option<u64>,
 }
 
 impl Tracker {
@@ -228,25 +283,29 @@ impl Tracker {
                 crate::notify_background(app, &format!("交付{outcome}：{}", job.label()));
             }
         }
-        Self::progress(
-            app,
-            (!self.running.is_empty()).then(|| {
-                (100. * self.running.values().sum::<f64>() / self.running.len() as f64).round()
-                    as u64
-            }),
-        );
+        let progress = (!self.running.is_empty()).then(|| {
+            (100. * self.running.values().sum::<f64>() / self.running.len() as f64).round() as u64
+        });
+        self.progress(app, progress);
     }
 
-    pub fn progress(app: &AppHandle, progress: Option<u64>) {
+    pub fn progress(&mut self, app: &AppHandle, progress: Option<u64>) {
+        // Frequent tile updates can round to the same Dock percentage.
+        if self.displayed == progress {
+            return;
+        }
         if let Some(window) = app.get_webview_window("main") {
-            let _ = window.set_progress_bar(ProgressBarState {
+            let state = ProgressBarState {
                 status: Some(if progress.is_some() {
                     ProgressBarStatus::Normal
                 } else {
                     ProgressBarStatus::None
                 }),
                 progress,
-            });
+            };
+            if window.set_progress_bar(state).is_ok() {
+                self.displayed = progress;
+            }
         }
     }
 }
