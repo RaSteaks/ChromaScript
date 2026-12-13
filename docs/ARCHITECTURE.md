@@ -4,6 +4,10 @@
 
 Python models define versioned Project, SceneSpec, RenderSettings, ColorPipeline, DeliveryConfiguration, Job and Artifact contracts. operations.py derives input schemas from typed public service methods. The same operations power FastAPI routes, generic CLI calls and namespaced MCP tools. Product transitions are serialized per service; SQLite transactions protect immutable revisions and idempotent jobs.
 
+The Tauri 2 supervisor manages the local daemon and editor WebView. A background reader coalesces job IDs from the authenticated event stream. It requests project-scoped summaries for a single-project batch, reconciles the full summary list after a reconnect or overflow and sends invalidations to the editor. The supervisor checks the live queue independently before stopping a service. Legacy services retain paged polling.
+
+The desktop editor shares session discovery between concurrent readers. When the session advertises `compact_reads`, it can request `get_capabilities(compact=true)`, omit audio from project library requests and fetch current engine and frame counts with `list_motion_scenes(include_metadata=true)`. The operation catalogue and encoder probes load on demand. HTTP handlers pass the registry's validated models directly into the shared execution path, retaining omitted fields and the same workspace lease.
+
 ## Rendering and color
 
 A worker owns one native wgpu device. It compiles a generated uniform/context wrapper around user WGSL, dispatches bounded tiles and checks every sample. Sampling reduces coverage-weighted linear radiance with balanced pairwise means, unassociates output, and writes the original float cache atomically. Normal float32 values are halved through exponent bits to prevent fast-math reassociation into an overflowing sum; ordinary underflow limitations remain.
@@ -12,15 +16,21 @@ OCIO owns input transforms, ACES view rendering and display encoding. RGB is pro
 
 The Three float bridge fixes opaque custom-shader coverage at one in the compiled shader copy, without editing authored code or RGB. Transparent materials require NormalBlending. Transparent ShaderMaterial/RawShaderMaterial outputs are straight RGB with the default `premultipliedAlpha:false`; when the author explicitly sets `premultipliedAlpha:true`, the shader must already associate RGB with Alpha. The bridge does not infer association from arbitrary shader output or repair a mismatched flag. Built-in Three materials retain their own premultiplication. CPU readback unassociates the resulting framebuffer once before OCIO.
 
-`render_live_preview` accepts a complete unsaved draft and renders one transient frame through the daemon's reusable device. Raster dimensions are capped at 480 pixels per side with single sampling, while shader coordinates retain the requested logical canvas and rational frame time. The display copy becomes an in-memory, straight-alpha 8-bit sRGB PNG; it never enters durable jobs or the EXR cache. Compiled pipelines use a 16-entry LRU bound to limit memory across code edits. The browser debounces edits, serializes requests and discards obsolete drafts; explicit playback drops display frames and stops in hidden views.
+`render_live_preview` accepts a complete unsaved draft and renders one transient frame through the daemon's reusable device. The single-sample raster fits 1280 × 720 or 720 × 1280 while shader coordinates retain the logical canvas and rational frame time. Playback and scrubbing can reduce the raster to 75% or 50% on each axis. Releasing the pointer requests the current frame at standard preview quality. The editor prefers a binary, straight-alpha 8-bit sRGB PNG. The original float frame stays separate from this display copy.
+
+The 16-entry GPU pipeline cache also owns tile bindings. The CPU processes supersampled rows in complete sample groups, composites in associated linear light and sends only RGB through OCIO. The encoder reuses its input buffer. EXR readback still compares every pixel against the requested storage precision. Cached FFmpeg format descriptions are tied to the executable and never certify a particular output.
 
 ## Durability
+
+Each dispatcher pass drains pending notifications and reads active jobs from the same project connections. Cross-project pages merge ordered keys from at most twelve databases at once. Larger scans retain up to `offset + limit` keys between batches and fetch payloads for the requested page. A reopened source must still match the record ID, row ID, ordering timestamp and filter. An ordinary work or timeline save refreshes its own human-readable files. Explicit project refresh reconciles all projections and reports manual edits.
 
 The daemon owns a single dispatcher lock per workspace. Workers are independent process groups and continue after MCP or HTTP clients disconnect. Snapshot identity includes code, values, seed, settings, color config, package versions and numerical source fingerprint. Shared cached frames are checksummed before reuse.
 
 A cancelled/failed/interrupted task can resume when its frozen identity still matches. Pixel files and manifests are atomically replaced. Existing output artifacts are immutable identities by job/path; retrying an export retains the job's frozen recipe.
 
 ## Interfaces
+
+Conditional reads use opaque versions. The sequence version includes the saved timeline revision and referenced work pointers. Feedback versions cover the filtered list and subsequent acknowledgements or edits. Motion reads compare both source revision and review timestamp. Only consumers of a saved soundtrack may use the timeline revision to skip asset reads, since an unused import can change the asset list independently. Clients keep their current data on `unchanged=true` and use the original expected revision for writes.
 
 stdio adapters proxy to the daemon. Streamable HTTP is mounted on the same local service. Tool results use generated input/output schemas, structured JSON, native image content and managed resource URIs. Native previews are bounded PNGs; original large media remain artifacts.
 

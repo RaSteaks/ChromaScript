@@ -47,7 +47,9 @@ ACES 2.0 程序化视频工作台 · 桌面 App / MCP / CLI 共用本机服务 �
 
 ```mermaid
 flowchart LR
-    UI["网页界面<br/>React · CodeMirror"] --> API
+    APP["Tauri 2 桌面端<br/>服务管理 · 任务订阅"] --> UI
+    APP --> API
+    UI["编辑器 WebView<br/>React · CodeMirror"] --> API
     MCP["MCP 客户端"] --> API
     CLI["命令行<br/>chromascript"] --> API
     API["共享操作注册表"] --> SVC["本地服务<br/>调度 · SQLite 修订"]
@@ -58,6 +60,8 @@ flowchart LR
     OCIO --> ENC["FFmpeg 编码<br/>EXR · 视频"]
     ENC --> OUT[("导出目录<br/>成果 · 验证报告")]
 ```
+
+桌面端在后台订阅任务变化，按需读取摘要。编辑器启动时只读取常用能力，打开 MCP 面板时获取操作目录，进入动画交付页时查询编码器。时间线和作品同步支持条件读取，保存仍使用修订号检测冲突。
 
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[DESIGN.md](DESIGN.md) 与 [UX-CONTRACT.md](UX-CONTRACT.md)。
 

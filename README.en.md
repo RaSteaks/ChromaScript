@@ -47,7 +47,9 @@ All rendering happens offline on your machine. Cloud audio sends requests only w
 
 ```mermaid
 flowchart LR
-    UI["Web UI<br/>React · CodeMirror"] --> API
+    APP["Tauri 2 desktop<br/>Service lifecycle · Job events"] --> UI
+    APP --> API
+    UI["Editor WebView<br/>React · CodeMirror"] --> API
     MCP["MCP clients"] --> API
     CLI["CLI<br/>chromascript"] --> API
     API["Shared operation registry"] --> SVC["Local service<br/>scheduler · SQLite revisions"]
@@ -58,6 +60,8 @@ flowchart LR
     OCIO --> ENC["FFmpeg encoding<br/>EXR · video"]
     ENC --> OUT[("Export directory<br/>deliverables · reports")]
 ```
+
+The desktop app subscribes to job events in the background and reads summaries on demand. The editor requests a compact capability list at startup, loads the tool catalogue when the MCP panel opens and checks encoders when the animation delivery panel opens. Timeline and work synchronization support conditional reads. Saves still use revision IDs for conflict detection.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [DESIGN.md](DESIGN.md) and [UX-CONTRACT.md](UX-CONTRACT.md).
 
