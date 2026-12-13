@@ -34,7 +34,7 @@ import {
   RefreshCw,
   Save,
 } from "lucide-react";
-import { artifactUrl, call, connect, operationCatalogue } from "./api";
+import { artifactUrl, call, connect, operationCatalogue, supportsCompactReads } from "./api";
 import { observeJobs, reconnectJobs } from "./jobEvents";
 import { loadProjects } from "./projects";
 import {
@@ -444,7 +444,7 @@ export default function App() {
       // Retry and service recovery establish the new session before bumping
       // the epoch. Do not exchange its credentials a second time.
       if (connectionEpoch === 0) await connect(signal);
-      // Projects can open while GPU/codec discovery is still running. A new
+      // Projects can open while GPU discovery is still running. A new
       // session cancels stale reads without replacing an editor's live draft.
       const projects = loadProjects(signal).then((page) => {
         if (signal.aborted) return;
@@ -456,22 +456,14 @@ export default function App() {
         .then((reply) => {
           if (!signal.aborted) setTemplates(reply.templates);
         });
-      const capabilities = call<Capability>("get_capabilities", {}, signal)
-        .then((reply) => {
-          if (!signal.aborted) setCaps(reply);
-          return reply.operations;
-        });
-      // Current services include the complete catalogue. Keep the independent
-      // route for older daemons or a failed renderer probe.
-      const operations = capabilities.then(
-        (list) => list ?? operationCatalogue(signal),
-        () => operationCatalogue(signal),
-      ).then((list) => {
-        if (signal.aborted) return;
-        setOperations(list);
-        setToolName((old) => old || list[0]?.name || "");
+      const capabilities = call<Capability>(
+        "get_capabilities",
+        supportsCompactReads() ? { compact: true } : {},
+        signal,
+      ).then((reply) => {
+        if (!signal.aborted) setCaps(reply);
       });
-      const results = await Promise.allSettled([projects, templates, capabilities, operations]);
+      const results = await Promise.allSettled([projects, templates, capabilities]);
       if (signal.aborted) return;
       const failures = results.flatMap((result) =>
         result.status === "rejected" ? [errorText(result.reason)] : [],
@@ -486,6 +478,24 @@ export default function App() {
     });
     return () => controller.abort();
   }, [connectionEpoch]);
+
+  // The inspector is the only consumer of all operation schemas. Invalidate on
+  // reconnect, and keep a successful read across ordinary tab switches.
+  const [catalogueEpoch, setCatalogueEpoch] = useState(-1);
+  useEffect(() => {
+    if (tab !== "mcp" || catalogueEpoch === connectionEpoch) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    void operationCatalogue(signal).then((list) => {
+      if (signal.aborted) return;
+      setOperations(list);
+      setToolName((old) => list.some((item) => item.name === old) ? old : list[0]?.name || "");
+      setCatalogueEpoch(connectionEpoch);
+    }).catch((cause: unknown) => {
+      if (!signal.aborted) setError(errorText(cause));
+    });
+    return () => controller.abort();
+  }, [tab, catalogueEpoch, connectionEpoch]);
 
   useEffect(() => {
     // Each project starts with its first WGSL scene, or a fresh opportunity
@@ -521,7 +531,7 @@ export default function App() {
     call<{
       scenes: SceneRecord[];
       storage?: { default_delivery_directory: string } | null;
-    }>("get_project", { project_id: projectId }, controller.signal)
+    }>("get_project", libraryRequest(projectId), controller.signal)
       .then((v) => {
         if (controller.signal.aborted) return;
         setProjectStorage(
@@ -1409,7 +1419,7 @@ export default function App() {
                   if (projectId) {
                     const reply = await call<{ scenes: SceneRecord[] }>(
                       "get_project",
-                      { project_id: projectId },
+                      libraryRequest(projectId),
                     );
                     setScenes(reply.scenes);
                   }
@@ -1428,7 +1438,7 @@ export default function App() {
                   if (kind === "scene") {
                     const project = await call<{ scenes: SceneRecord[] }>(
                       "get_project",
-                      { project_id: projectId },
+                      libraryRequest(projectId),
                     );
                     setScenes(project.scenes);
                   }
@@ -2698,7 +2708,7 @@ export default function App() {
               </Field>
               <Button
                 className="primary"
-                disabled={!!pending}
+                disabled={!!pending || !toolName || catalogueEpoch !== connectionEpoch}
                 onClick={() => void invokeTool()}
               >
                 <Play size={14} />
@@ -2856,4 +2866,10 @@ export default function App() {
       </Modal>
     </div>
   );
+}
+
+function libraryRequest(projectId: string) {
+  return supportsCompactReads()
+    ? { project_id: projectId, include_audio: false }
+    : { project_id: projectId };
 }

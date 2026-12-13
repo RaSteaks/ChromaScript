@@ -268,6 +268,7 @@ export type MotionReply = {
 // A revision-bound reviewer attestation is separate from measured float precision.
 export type MotionColorReview = {
   status: "reviewed" | "unreviewed" | "not_applicable";
+  reviewed_at?: string;
   source_sha256?: string;
   reviewer?: string;
   notes?: string;

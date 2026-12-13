@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { call } from "./api";
+import { call, supportsCompactReads } from "./api";
 import type { MotionSpec, SceneRecord } from "./types";
 
 type Metadata = Pick<MotionSpec, "engine" | "frames">;
@@ -36,16 +36,22 @@ export function useMotionCatalog(
     }));
     void (async () => {
       const records = new Map<string, Entry>();
+      const includeMetadata = supportsCompactReads();
       for (let offset = 0; ; offset += 200) {
-        const page = await call<{ items: SceneRecord[]; total: number }>(
+        const page = await call<{ items: Entry[]; total: number }>(
           "list_motion_scenes",
-          { project_id: project, limit: 200, offset },
+          {
+            project_id: project,
+            limit: 200,
+            offset,
+            ...(includeMetadata ? { include_metadata: true } : {}),
+          },
           signal,
         );
         for (const record of page.items)
           records.set(record.id, {
+            ...(!includeMetadata && cache.current.get(record.revision_id)),
             ...record,
-            ...cache.current.get(record.revision_id),
           });
         if (!page.items.length || offset + page.items.length >= page.total)
           break;
@@ -59,8 +65,9 @@ export function useMotionCatalog(
           loading: false,
         });
       publish();
-      // Engine and authored duration belong to an immutable revision. A missing
-      // metadata read leaves the work selectable and retries on the next refresh.
+      if (includeMetadata) return;
+      // Older daemons only return pointers. Retain a bounded fallback for
+      // those pages without fetching every full source graph on new services.
       const missing = [...records.values()].filter((record) => !record.engine);
       for (
         let first = 0;
@@ -77,6 +84,10 @@ export function useMotionCatalog(
             if (signal.aborted) return;
             const metadata = { engine: scene.engine, frames: scene.frames };
             cache.current.set(record.revision_id, metadata);
+            if (cache.current.size > 1024) {
+              const oldest = cache.current.keys().next();
+              if (!oldest.done) cache.current.delete(oldest.value);
+            }
             records.set(record.id, { ...record, ...metadata });
           }),
         );

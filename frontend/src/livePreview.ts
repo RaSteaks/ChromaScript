@@ -76,12 +76,10 @@ export function usePreviewPressure(enabled: boolean) {
 async function draw(
   request: LivePreviewRequest,
   quality: PreviewQuality,
-  binary: boolean,
 ): Promise<LivePreviewReply> {
   const response = await previewResponse(
     request,
     quality,
-    binary,
     AbortSignal.timeout(15000),
   );
   if (response.headers.get("content-type") === "image/png") {
@@ -191,19 +189,21 @@ export function useLivePreview(
       if (stopped) return;
       lastFrame = latestFrame.current;
       lastStarted = performance.now();
-      setState((old) => ({
-        sceneId,
-        attempt: recipe,
-        imageRecipe: old?.sceneId === sceneId ? old.imageRecipe : "",
-        reply: old?.sceneId === sceneId ? old.reply : null,
-        pending: true,
-        error: "",
-      }));
-      const task = draw(
-        { ...base, frame: lastFrame },
-        qualities[level],
-        moving || !!sequenceCanvas,
+      // A moving picture stays ready between frames. Only the first draw of
+      // a new recipe needs to update the pending indicator.
+      setState((old) =>
+        moving && old?.sceneId === sceneId && old.imageRecipe === recipe && !old.error
+          ? old
+          : {
+              sceneId,
+              attempt: recipe,
+              imageRecipe: old?.sceneId === sceneId ? old.imageRecipe : "",
+              reply: old?.sceneId === sceneId ? old.reply : null,
+              pending: true,
+              error: "",
+            },
       );
+      const task = draw({ ...base, frame: lastFrame }, qualities[level]);
       inFlight.current = task;
       try {
         const reply = await task;

@@ -8,7 +8,7 @@ import {
   type Ref,
 } from "react";
 import { Volume2, VolumeX } from "lucide-react";
-import { artifactUrl, call } from "./api";
+import { artifactUrl, call, supportsCompactReads } from "./api";
 import { Button, Notice } from "./components";
 
 type Clip = {
@@ -146,15 +146,24 @@ export function PreviewAudio({
   useEffect(() => {
     if (!active || !projectId || draftTrack) return;
     const abort = new AbortController();
-    let timer: number;
+    let timer: number | undefined;
+    let revision: string | undefined;
+    let loading = false;
     const load = async () => {
+      window.clearTimeout(timer);
+      if (document.hidden || abort.signal.aborted || loading) return;
+      loading = true;
       try {
-        const next = await call<Track>(
+        const next = await call<Track | { unchanged: true }>(
           "get_project_audio",
-          { project_id: projectId },
+          {
+            project_id: projectId,
+            ...(supportsCompactReads() && { if_timeline_revision_id: revision }),
+          },
           AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
         );
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && !("unchanged" in next)) {
+          revision = next.revision_id;
           // Poll agent saves without touching the audio editor's unsaved draft.
           setTrack((old) =>
             old?.project_id === next.project_id &&
@@ -165,6 +174,7 @@ export function PreviewAudio({
         }
       } catch (cause) {
         if (!abort.signal.aborted) {
+          revision = undefined;
           stop();
           setTrack(null);
           setError(
@@ -172,12 +182,15 @@ export function PreviewAudio({
           );
         }
       } finally {
-        if (!abort.signal.aborted)
+        loading = false;
+        if (!abort.signal.aborted && !document.hidden)
           timer = window.setTimeout(() => void load(), 2000);
       }
     };
     void load();
+    document.addEventListener("visibilitychange", load);
     return () => {
+      document.removeEventListener("visibilitychange", load);
       abort.abort();
       window.clearTimeout(timer);
     };

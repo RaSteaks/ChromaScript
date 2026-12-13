@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { MessageSquare } from "lucide-react";
-import { call } from "./api";
+import { call, supportsCompactReads } from "./api";
 import { Button } from "./components";
 import type { ClipFeedback } from "./ClipInspector";
 
@@ -21,6 +21,7 @@ export function useProjectFeedback(projectId: string, refresh: number) {
     if (!projectId) return;
     let reader: AbortController | undefined;
     let timer: number;
+    let version = "";
     async function read() {
       reader?.abort();
       const controller = new AbortController();
@@ -29,28 +30,44 @@ export function useProjectFeedback(projectId: string, refresh: number) {
       if (document.hidden) return;
       try {
         const items = new Map<string, ClipFeedback>();
+        let nextVersion = "";
         // Completed feedback can outnumber the active queue. Read all bounded
         // pages before publishing counts, deduplicating writes across boundaries.
         for (let offset = 0; ; offset += 200) {
-          const page = await call<{ items: ClipFeedback[]; total: number }>(
+          const page = await call<
+            | { items: ClipFeedback[]; total: number; version?: string }
+            | { unchanged: true; version: string }
+          >(
             "list_clip_feedback",
-            { project_id: projectId, offset, limit: 200 },
-            controller.signal,
+            {
+              project_id: projectId,
+              offset,
+              limit: 200,
+              ...(offset === 0 && supportsCompactReads() && { if_version: version }),
+            },
+            AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]),
           );
+          if (controller.signal.aborted || "unchanged" in page) return;
+          if (offset === 0) nextVersion = page.version ?? "";
           for (const item of page.items)
             if (!items.has(item.id)) items.set(item.id, item);
           if (offset + page.items.length >= page.total || !page.items.length)
             break;
         }
-        if (!controller.signal.aborted)
+        // Advance the token only once every page belongs to a completed read.
+        if (!controller.signal.aborted) {
+          version = nextVersion;
           setSnapshot({ projectId, items: [...items.values()], error: false });
+        }
       } catch {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          version = "";
           setSnapshot((previous) => ({
             projectId,
             items: previous?.projectId === projectId ? previous.items : [],
             error: true,
           }));
+        }
       } finally {
         if (!controller.signal.aborted) timer = window.setTimeout(read, 4000);
       }

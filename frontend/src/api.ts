@@ -3,6 +3,20 @@ import type { Operation } from "./types";
 /** Shared transport: tokens are in memory; mutations are never silently retried. */
 let token = "";
 let adaptivePreview = false;
+let compactReads = false;
+type Session = {
+  workspace: string;
+  token: string;
+  adaptive_preview?: boolean;
+  compact_reads?: boolean;
+};
+let discovery: Promise<Session> | null = null;
+
+// Only send new optional arguments to services which advertise them. Older
+// daemons reject unknown fields, including on read-only requests.
+export function supportsCompactReads() {
+  return compactReads;
+}
 /** Keep conflict codes available to editors while preserving existing Error messages. */
 export class ApiError extends Error {
   constructor(
@@ -12,10 +26,8 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export async function connect(
-  signal?: AbortSignal,
-): Promise<{ workspace: string }> {
-  // Reconnecting notification streams bound session discovery as well as data reads.
+async function discoverSession(): Promise<Session> {
+  const signal = AbortSignal.timeout(10000);
   let response = await fetch("/api/session", { signal });
   // Only session discovery is repeatable: exchange the restarted daemon's
   // HttpOnly cookie in place, then read its new in-memory bearer once.
@@ -27,15 +39,29 @@ export async function connect(
     }
   }
   if (!response.ok) throw new Error("本地服务未连接，请启动服务后重试。");
-  const session = await response.json();
+  return response.json();
+}
+
+export async function connect(signal?: AbortSignal): Promise<{ workspace: string }> {
+  signal?.throwIfAborted();
+  // Startup mounts several independent readers at once. Sharing discovery must
+  // not let an unmount cancel the other readers or replay any operation.
+  discovery ??= discoverSession().finally(() => {
+    discovery = null;
+  });
+  const session = await discovery;
   signal?.throwIfAborted();
   token = session.token;
   adaptivePreview = session.adaptive_preview === true;
+  compactReads = session.compact_reads === true;
   return session;
 }
-function checkSession(status: number, code?: string) {
+function checkSession(credential: string, status: number, code?: string) {
   if (status !== 401 || code !== "desktop_session_required") return;
+  if (credential !== token) return;
   token = "";
+  adaptivePreview = false;
+  compactReads = false;
   // Never replay the original operation. The user decides whether to retry it.
   if (isDesktop())
     void relaunchSession().catch((cause: unknown) =>
@@ -55,6 +81,7 @@ async function sendOperation(
   accept = "application/json",
 ): Promise<Response> {
   if (!token) await connect(signal);
+  const credential = token;
   const response = await fetch(
     "/api/operations/" + operation.replace("chromascript.", ""),
     {
@@ -62,7 +89,7 @@ async function sendOperation(
       headers: {
         Accept: accept,
         "Content-Type": "application/json",
-        Authorization: "Bearer " + token,
+        Authorization: "Bearer " + credential,
       },
       body: JSON.stringify(args),
       signal,
@@ -70,7 +97,7 @@ async function sendOperation(
   );
   if (!response.ok) {
     const data = await response.json();
-    checkSession(response.status, data.error?.code);
+    checkSession(credential, response.status, data.error?.code);
     // A previous daemon lets StaticFiles answer unknown POST routes with 405;
     // newer routers may use 404. Neither means the user's project data is empty.
     const unavailable = response.status === 404 || response.status === 405;
@@ -107,11 +134,10 @@ export type PreviewQuality = "standard" | "reduced" | "draft";
 export async function previewResponse(
   request: object,
   quality: PreviewQuality,
-  binary: boolean,
   signal: AbortSignal,
 ) {
-  // Older workspace daemons reject unknown fields. Their JSON representation
-  // remains available for single-frame authoring and non-desktop clients.
+  // Use PNG for stills and playback alike. Older daemons retain the original
+  // JSON request and response without adaptive quality parameters.
   return sendOperation(
     "render_live_preview",
     {
@@ -121,7 +147,7 @@ export async function previewResponse(
           : request,
     },
     signal,
-    binary && adaptivePreview ? "image/png" : "application/json",
+    adaptivePreview ? "image/png" : "application/json",
   );
 }
 
@@ -144,14 +170,15 @@ export async function encodeHDRPreview(
   frames: ArrayBuffer[],
   signal?: AbortSignal,
 ): Promise<unknown> {
-  if (!token) await connect();
+  if (!token) await connect(signal);
+  const credential = token;
   const response = await fetch(
     "/api/operations/encode_motion_hdr_preview/binary",
     {
       method: "POST",
       headers: {
         "Content-Type": "application/octet-stream",
-        Authorization: "Bearer " + token,
+        Authorization: "Bearer " + credential,
         "X-Chroma-HDR": JSON.stringify(header),
       },
       body: new Blob(frames),
@@ -160,7 +187,7 @@ export async function encodeHDRPreview(
   );
   const data = await response.json();
   if (!response.ok) {
-    checkSession(response.status, data.error?.code);
+    checkSession(credential, response.status, data.error?.code);
     throw new ApiError(
       data.error?.message || "HDR 预览编码失败",
       data.error?.code,

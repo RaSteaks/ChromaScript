@@ -19,7 +19,7 @@ import {
   type Ref,
 } from "react";
 import { Box, Copy, Download, Film, Square } from "lucide-react";
-import { ApiError, artifactUrl, call, connect } from "./api";
+import { ApiError, artifactUrl, call, connect, supportsCompactReads } from "./api";
 import { observeJobs } from "./jobEvents";
 import {
   Button,
@@ -278,6 +278,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const [jobListError, setJobListError] = useState("");
   const [jobDetailError, setJobDetailError] = useState("");
   const [refresh, setRefresh] = useState(0);
+  // Saving work and refreshing job history do not change installed engines.
+  const [serviceEpoch, setServiceEpoch] = useState(0);
+  const outputEpoch = useRef(-1);
   // Capture the revision when the user opens the dialog. Polling must not
   // silently substitute a newer asset revision under an open confirmation.
   const [gltfTarget, setGltfTarget] = useState<{ saved: MotionReply; path: string } | null>(null);
@@ -288,10 +291,15 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   const busy = useRef(false);
   const submission = useRef<{ recipe: string; key: string } | null>(null);
   const valid = useMemo(() => validate(draft), [draft]);
-  const dirty =
-    !!draft &&
-    !!saved &&
-    JSON.stringify(draft) !== JSON.stringify(fromSpec(saved.scene));
+  // Job progress and playback updates do not change the source graph. A single
+  // glTF asset can be much larger than the code, so serialize only on edits.
+  const savedSource = saved?.scene;
+  const savedRecipe = useMemo(
+    () => savedSource && JSON.stringify(fromSpec(savedSource)),
+    [savedSource],
+  );
+  const draftRecipe = useMemo(() => draft && JSON.stringify(draft), [draft]);
+  const dirty = !!draft && !!saved && draftRecipe !== savedRecipe;
   // Use the project folder only for an untouched default, never replace a chosen export path.
   const directory =
     destination ??
@@ -323,6 +331,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     let failures = 0;
     let generation = 0;
     let rescan = false;
+    let conflictRead: { revision_id: string; reviewed_at?: string } | undefined;
     let timer: number | undefined;
     let controller: AbortController | undefined;
 
@@ -330,6 +339,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       if (stopped || reading || document.hidden || busy.current) return;
       const baseline = savedRef.current;
       if (!baseline || baseline.record.id !== savedId) return;
+      // A conflict is only a polling hint while the draft is dirty. Clearing
+      // the draft must fetch the remote source to adopt it as the new baseline.
+      const observed = dirty ? conflictRead : undefined;
       reading = true;
       rescan = false;
       const requestGeneration = generation;
@@ -347,9 +359,17 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         savedRef.current.record.project_id === projectId &&
         savedRef.current.revision_id === baseline.revision_id;
       try {
-        const reply = await call<MotionReply>(
+        const reply = await call<MotionReply | { unchanged: true }>(
           "get_motion_scene",
-          { scene_id: savedId },
+          {
+            scene_id: savedId,
+            ...(supportsCompactReads() && {
+              if_revision_id: observed?.revision_id ?? baseline.revision_id,
+              if_reviewed_at: observed
+                ? observed.reviewed_at
+                : baseline.color_review?.reviewed_at,
+            }),
+          },
           AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
         );
         // Recheck the live baseline, not the state captured by an old render.
@@ -358,7 +378,9 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         if (!isCurrent() || !currentSaved) return;
         failures = 0;
         setSyncError("");
+        if ("unchanged" in reply) return;
         if (reply.revision_id === currentSaved.revision_id) {
+          conflictRead = undefined;
           // Review metadata can change without changing the immutable animation.
           if (
             JSON.stringify(reply.color_review) !==
@@ -377,6 +399,10 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         ) {
           // Keep the original expected_revision_id: adopting a remote baseline
           // under a local draft would allow a later save to silently overwrite it.
+          conflictRead = {
+            revision_id: reply.revision_id,
+            reviewed_at: reply.color_review?.reviewed_at,
+          };
           setExternalRevision(reply.revision_id);
           setConflict(true);
           return;
@@ -426,7 +452,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [active, savedId, projectId, pending, composing, syncPaused, refresh, gltfTarget]);
+  }, [active, savedId, projectId, pending, composing, syncPaused, refresh, gltfTarget, dirty]);
 
   const run = useCallback(
     async <T,>(
@@ -484,7 +510,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     return () => {
       stopped = true;
     };
-  }, [refresh, onTemplates]);
+  }, [serviceEpoch, onTemplates]);
 
   const gltfContext = {
     page: step,
@@ -595,6 +621,7 @@ export const MotionWorkbench = memo(function MotionWorkbench({
     openGltfImport,
     refresh: () => {
       setSyncPaused(false);
+      setServiceEpoch((old) => old + 1);
       setRefresh((old) => old + 1);
     },
     save: () => void save(),
@@ -608,16 +635,27 @@ export const MotionWorkbench = memo(function MotionWorkbench({
   }));
 
   const engine = draft?.engine;
+  const deliveryOpen = active && step === "delivery";
   useEffect(() => {
+    if (outputEpoch.current === serviceEpoch && outputEngine.current === engine)
+      return;
+    outputEpoch.current = -1;
     setOutputOptions(null);
     setOutputError("");
-    if (!engine) return;
-    let cancelled = false;
-    void call<MotionDeliveryOptions>("get_motion_delivery_options", { engine })
+    // Discovery can run native encoder probes. Defer them until the export
+    // panel is needed. Submission still checks the actual frozen raster.
+    if (!engine || !deliveryOpen) return;
+    const controller = new AbortController();
+    void call<MotionDeliveryOptions>(
+      "get_motion_delivery_options",
+      { engine },
+      controller.signal,
+    )
       .then((reply) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         if (reply.contract !== "motion-dual-v1" || reply.engine !== engine)
           throw new Error("动画输出服务版本不匹配，请重启服务。");
+        outputEpoch.current = serviceEpoch;
         setOutputOptions(reply);
         // SDR's null depth is not an explicit float video-only choice. Reset on
         // source-family changes, while reconnects preserve the current mode.
@@ -649,12 +687,10 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         );
       })
       .catch((cause) => {
-        if (!cancelled) setOutputError(text(cause));
+        if (!controller.signal.aborted) setOutputError(text(cause));
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [engine, refresh]);
+    return () => controller.abort();
+  }, [engine, serviceEpoch, deliveryOpen]);
 
   useEffect(() => {
     setJobListError("");
@@ -1009,12 +1045,13 @@ export const MotionWorkbench = memo(function MotionWorkbench({
         {active && (
           <Toast text={pending ? pending + "…" : status} pending={!!pending} />
         )}
-        {(loadError || syncPaused) && (
+        {(loadError || syncPaused || (deliveryOpen && outputError)) && (
           <Button
             onClick={() =>
               void run("重新连接", async () => {
                 await connect();
                 setSyncPaused(false);
+                setServiceEpoch((old) => old + 1);
                 setRefresh((old) => old + 1);
               })
             }

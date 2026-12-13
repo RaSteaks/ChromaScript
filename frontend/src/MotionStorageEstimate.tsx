@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { call } from "./api";
 import { Button, Notice } from "./components";
 import type { MotionOutput, MotionSpec } from "./types";
@@ -99,7 +99,10 @@ export function MotionStorageEstimate({
         })
       : "";
   const key = recipe + ":" + refresh;
-  const sampleKey = motionSampleKey(spec, output, directory, projectId);
+  const sampleKey = useMemo(
+    () => motionSampleKey(spec, output, directory, projectId),
+    [spec, output, directory, projectId],
+  );
   const current = useRef({ sampleKey, active: samplingActive });
   current.current = { sampleKey, active: samplingActive };
   const request = useRef<{ key: string; id: string } | null>(null);
