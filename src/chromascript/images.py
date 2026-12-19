@@ -15,7 +15,7 @@ import OpenImageIO as oiio
 from numpy.typing import NDArray
 from PIL import Image, ImageCms
 
-from .color import output_metadata
+from .color import associate_rgb, output_metadata, quantize_into, unassociate_rgb
 from .errors import ChromaError
 
 CHROMATICITIES = {
@@ -31,6 +31,15 @@ DPX_GAMMA_OFFSET = 1948  # SMPTE ST 268 television header, field 68 (R32).
 def srgb_profile() -> bytes:
     """Embed a real RGB/TRC profile without applying a second pixel transform."""
     return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
+def channel_extrema(pixels: NDArray[np.float32]) -> dict[str, list[float]]:
+    # Reduce complete scanlines first so NumPy can compare contiguous values.
+    # The intermediate holds only one row, including alpha where present.
+    return {
+        "minimum": pixels.min(axis=0).min(axis=0).tolist(),
+        "maximum": pixels.max(axis=0).max(axis=0).tolist(),
+    }
 
 
 def resize_srgb(image: NDArray[np.float32], max_dimension: int) -> NDArray[np.float32]:
@@ -84,11 +93,15 @@ def write_image(
 ) -> dict[str, Any]:
     if not np.isfinite(image).all():
         raise ChromaError("non_finite_pixels", "Cannot store NaN or infinity")
-    pixels = np.array(image, dtype=np.float32, copy=True, order="C")
-    if pixels.shape[2] == 4 and alpha_mode == "premultiplied":
-        pixels[..., :3] *= pixels[..., 3:4]
+    # Straight EXR writes only read the samples. Allocate a private copy only
+    # for association, so a master can be compared to its unmodified input.
+    if image.shape[2] == 4 and alpha_mode == "premultiplied":
+        pixels = np.array(image, dtype=np.float32, copy=True, order="C")
+        associate_rgb(pixels)
+    else:
+        pixels = np.ascontiguousarray(image, dtype=np.float32)
     is_exr = path.suffix.lower() == ".exr"
-    if is_exr and depth == 16 and np.max(np.abs(pixels)) > 65504:
+    if is_exr and depth == 16 and (pixels.min() < -65504 or pixels.max() > 65504):
         raise ChromaError("half_overflow", "Values exceed half precision range; choose float EXR")
     storage = (
         oiio.FLOAT
@@ -141,8 +154,9 @@ def write_image(
         spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(profile)}]"), profile)
     if not is_exr:
         # Integer display formats are quantized only after their output transform.
-        scale = 65535 if depth > 8 else 255
-        pixels = np.rint(np.clip(pixels, 0, 1) * scale).astype(np.uint16 if depth > 8 else np.uint8)
+        quantized = np.empty(pixels.shape, dtype=np.uint16 if depth > 8 else np.uint8)
+        quantize_into(pixels, quantized)
+        pixels = quantized
     path.parent.mkdir(parents=True, exist_ok=True)
     # Sampling-aware motion writes use atomic write errors instead of rejecting
     # compressed frames against an unrelated uncompressed safety reservation.
@@ -248,8 +262,5 @@ def read_image(path: Path, *, straight: bool = True) -> tuple[NDArray[np.float32
         and pixels.shape[2] == 4
         and metadata.get("chromascript:alpha_mode") == "premultiplied"
     ):
-        alpha = pixels[..., 3:4]
-        pixels[..., :3] = np.divide(
-            pixels[..., :3], alpha, out=np.zeros_like(pixels[..., :3]), where=alpha > 0
-        )
+        unassociate_rgb(pixels)
     return pixels, metadata

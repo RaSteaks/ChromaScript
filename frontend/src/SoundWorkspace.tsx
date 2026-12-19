@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Archive, ChevronLeft, ChevronRight, Eye, Plus } from "lucide-react";
 import { ApiError, call } from "./api";
 import { Button, Field, Modal, Notice, Textarea } from "./components";
@@ -89,7 +89,7 @@ function Choice<T extends string>({
 
 /** A project session stays mounted across stages. Draft maps belong to rounds
  * and reviewers, not whichever candidate/form happens to be visible. */
-export function SoundWorkspace({
+export const SoundWorkspace = memo(function SoundWorkspace({
   projectId,
   audioRefresh = 0,
   onAudioImported,
@@ -1286,7 +1286,7 @@ export function SoundWorkspace({
       )}
     </div>
   );
-}
+});
 
 /** Creation is atomic and retryable; the same key survives an uncertain reply. */
 function CreateAudition({

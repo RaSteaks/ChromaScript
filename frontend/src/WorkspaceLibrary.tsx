@@ -1,7 +1,7 @@
 import { WorkThumbnails } from "./WorkThumbnails";
 import type { MotionCatalog } from "./motionCatalog";
 import { createPortal } from "react-dom";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, Code2, Copy, Plus, RefreshCw } from "lucide-react";
 import { call } from "./api";
 import { Button, Field, Notice } from "./components";
@@ -101,24 +101,31 @@ export function WorkspaceLibrary({
     field: "name" | "updated_at";
     ascending: boolean;
   }>({ field: "updated_at", ascending: false });
-  const rows = [
-    ...scenes.map((record) => ({
-      record,
-      value: "wgsl:" + record.id,
-      engine: "wgsl",
-    })),
-    ...catalog.items.map((record) => ({
-      record,
-      value: "motion:" + record.id,
-      engine: record.engine ?? "unknown",
-    })),
-  ].sort((a, b) => {
-    const order =
-      sort.field === "name"
-        ? a.record.name.localeCompare(b.record.name, "zh-CN", { numeric: true })
+  // The code picker shares this component with the work table. Playback
+  // ticks need neither the table's full inventory nor its locale-aware sort.
+  const rows = useMemo(() => {
+    if (mode !== "library") return [];
+    const names = sort.field === "name"
+      ? new Intl.Collator("zh-CN", { numeric: true })
+      : null;
+    return [
+      ...scenes.map((record) => ({
+        record,
+        value: "wgsl:" + record.id,
+        engine: "wgsl",
+      })),
+      ...catalog.items.map((record) => ({
+        record,
+        value: "motion:" + record.id,
+        engine: record.engine ?? "unknown",
+      })),
+    ].sort((a, b) => {
+      const order = names
+        ? names.compare(a.record.name, b.record.name)
         : Date.parse(a.record.updated_at) - Date.parse(b.record.updated_at);
-    return sort.ascending ? order : -order;
-  });
+      return sort.ascending ? order : -order;
+    });
+  }, [mode, scenes, catalog.items, sort]);
   const sortHeader = (field: typeof sort.field, label: string) => (
     <th
       scope="col"

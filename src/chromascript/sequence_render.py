@@ -19,7 +19,7 @@ import psutil
 from PIL import Image
 
 from .audio import freeze_audio
-from .color import color_info
+from .color import color_info, process_strips
 from .encoding import available_encoders
 from .errors import ChromaError
 from .exports import DESTINATION_LAYOUT, bundle_name, volume_identity
@@ -451,19 +451,28 @@ def iter_sequence_frames(
             # The compositor and consumer share one process. A contiguous view
             # keeps this frame alive without a full-size file round trip.
             yield index, memoryview(composite.astype("<f4", copy=False)).cast("B")
+            del composite  # Release our reference before allocating the next raster.
         for producer in tracks:
             next(producer, None)  # ACK the final browser frame and check producer exit.
 
 
 def _composite_over(composite: np.ndarray, layer: np.ndarray) -> None:
-    # Keep the destination in bottom-up, associated AP1. Straight source RGB
-    # and coverage are read only. Work by strip so the two blend products do
-    # not require another full-frame allocation at each track.
+    # The destination is bottom-up associated AP1. Each task owns disjoint rows
+    # and completes before the next track so the compositing order is unchanged.
     source = layer[::-1]
-    for y in range(0, composite.shape[0], 128):
-        target = composite[y:y + 128]
-        foreground = source[y:y + 128]
-        alpha = foreground[..., 3:4]
-        target *= 1 - alpha
-        target[..., :3] += foreground[..., :3] * alpha
-        target[..., 3:4] += alpha
+    rows = max(1, 262_144 // composite.shape[1])
+
+    def blend(top: int) -> None:
+        target = composite[top : top + rows]
+        foreground = source[top : top + rows]
+        alpha = foreground[..., 3]
+        remaining = 1 - alpha
+        # Multiply only straight RGB by coverage, one plane at a time. Source
+        # alpha is already coverage and must not be multiplied by itself.
+        for channel in range(3):
+            target[..., channel] *= remaining
+            target[..., channel] += foreground[..., channel] * alpha
+        target[..., 3] *= remaining
+        target[..., 3] += alpha
+
+    process_strips(composite.shape[0], rows, blend)

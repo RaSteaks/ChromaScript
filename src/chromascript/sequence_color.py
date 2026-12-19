@@ -4,10 +4,9 @@ from functools import lru_cache
 from typing import Any
 
 import numpy as np
-import PyOpenColorIO as ocio
 
 from .appearance import inverse_preview
-from .color import DISPLAYS, HLG_DISPLAY, config, transform
+from .color import DISPLAYS, HLG_DISPLAY, apply_rgb, config, processor, transform
 from .errors import ChromaError
 from .motion_color import SOURCE_SPACE
 
@@ -56,17 +55,16 @@ def sdr_mapping(video: str) -> dict[str, Any]:
 
 
 def screenshot_to_aces(pixels: np.ndarray, mapping: dict[str, Any]) -> np.ndarray:
+    # Both paths own one float copy. The inverse view and the linear change of
+    # primaries use the same bounded RGB strips as forward display rendering.
+    rgba = np.array(pixels, dtype=np.float32, order="C", copy=True)
     if mapping["view"] == "sRGB":
         # An SDR graphic has already been display rendered. Inverting the same
         # output view preserves its appearance on a subsequent forward transform.
-        rgba = pixels.copy()
-        rgb = np.ascontiguousarray(rgba[..., :3])
-        inverse_preview().apply(ocio.PackedImageDesc(rgb, rgba.shape[1], rgba.shape[0], 3))
-        rgba[..., :3] = rgb
+        apply_rgb(rgba, inverse_preview())
         return rgba
     rgb = pixels[..., :3]
-    linear = pixels.copy()
-    linear[..., :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-    aces = transform(linear, "ACEScg", source=SOURCE_SPACE)
-    aces[..., :3] *= mapping["scene_linear_scale"]
-    return aces
+    rgba[..., :3] = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    apply_rgb(rgba, processor(SOURCE_SPACE, "ACEScg"))
+    rgba[..., :3] *= mapping["scene_linear_scale"]
+    return rgba

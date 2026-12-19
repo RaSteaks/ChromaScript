@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import math
+import os
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
+from multiprocessing import parent_process
+from threading import Event
 from typing import Any
 
 import numpy as np
@@ -167,9 +174,57 @@ def color_processor(source: str, output: str) -> Any:
         ocio.DisplayViewTransform(src=src, display=DISPLAYS[output], view=view)
     )
 
+
 @lru_cache(maxsize=32)
 def processor(source: str, output: str) -> Any:
     return color_processor(source, output).getDefaultCPUProcessor()
+
+
+@lru_cache(maxsize=1)
+def _color_pool() -> tuple[int, ThreadPoolExecutor | None]:
+    # Share one budget across concurrent previews. Spawned motion producers can
+    # run four at once, so reserve only a quarter of that budget in each child.
+    workers = min(12, (os.cpu_count() or 1) - 1)
+    if parent_process() is not None:
+        workers //= 4
+    if workers < 2:
+        return 1, None
+    return workers, ThreadPoolExecutor(max_workers=workers, thread_name_prefix="color")
+
+
+def process_strips(height: int, rows: int, process: Callable[[int], None]) -> None:
+    """Run independent row groups synchronously, with at most one shared pool per process."""
+    if height <= rows:
+        process(0)
+        return
+    _, pool = _color_pool()
+    starts = range(0, height, rows)
+    if pool is None:
+        for top in starts:
+            process(top)
+        return
+    # submit() can enqueue work and then fail to start a thread without
+    # returning its Future. Only publish the frame callback to a complete batch.
+    ready = Event()
+    accepted: Callable[[int], None] | None = None
+
+    def run(top: int) -> None:
+        ready.wait()
+        if accepted is not None:
+            accepted(top)
+
+    try:
+        pending = deque(pool.submit(run, top) for top in starts)
+        accepted = process
+    finally:
+        ready.set()
+
+    # Drain every reader before the caller can reuse the frame. Remove each
+    # Future before re-raising in image order so its traceback cannot retain
+    # the Future itself and the entire frame until cyclic collection.
+    wait(pending)
+    while pending:
+        pending.popleft().result()
 
 
 def transform(
@@ -177,28 +232,39 @@ def transform(
 ) -> NDArray[np.float32]:
     """Input/output are straight RGB(A); callers unassociate premultiplied files first."""
     result = np.array(image, dtype=np.float32, order="C", copy=True)
-    if not np.isfinite(result).all():
-        raise ChromaError("non_finite_color", "Color transform received NaN or infinity")
-    p = processor(source, output)
-    if result.ndim == 1:
-        result[:3] = p.applyRGB(result[:3].tolist())
-    else:
-        height, width, channels = result.shape
-        # Some identity alpha exponents in native OCIO fast paths round alpha.
-        # Never send alpha into the color processor: only contiguous RGB is transformed.
-        if channels == 3:
-            p.apply(ocio.PackedImageDesc(result, width, height, 3))
-        else:
-            # Bound RGB scratch space on large RGBA frames. Each display
-            # transform is pixel-local, so strips share no sampling state.
-            for top in range(0, height, 256):
-                strip = result[top : top + 256, :, :3]
-                rgb = np.ascontiguousarray(strip)
-                p.apply(ocio.PackedImageDesc(rgb, width, len(strip), 3))
-                strip[...] = rgb
-    if not np.isfinite(result).all():
-        raise ChromaError("non_finite_color", "Output transform produced non-finite values")
+    apply_rgb(result, processor(source, output))
     return result
+
+
+def apply_rgb(result: NDArray[np.float32], cpu: ocio.CPUProcessor) -> None:
+    """Transform an owned, packed float32 buffer in place, leaving alpha untouched."""
+    image = result[None, None, :] if result.ndim == 1 else result
+    height, width, channels = image.shape
+    identity = cpu.isNoOp()
+    rows = height
+    if width * height > 16_384:
+        # OCIO releases the GIL for packed RGB. Balance disjoint rows across
+        # cores and bound RGB scratch to 64K pixels per thread (at least one row).
+        workers, _ = _color_pool()
+        rows = max(1, min(65_536 // width, math.ceil(height / (3 * workers))))
+
+    def apply_strip(top: int) -> None:
+        strip = image[top : top + rows]
+        if not np.isfinite(strip).all():
+            raise ChromaError("non_finite_color", "Color transform received NaN or infinity")
+        if identity:
+            return
+        # Even an identity alpha exponent can round alpha in native fast paths.
+        rgb = np.ascontiguousarray(strip[..., :3])
+        # Preserve scanline geometry. Treating each strip as one very wide
+        # row via applyRGB raised resident memory during sustained playback.
+        cpu.apply(ocio.PackedImageDesc(rgb, width, len(strip), 3))
+        if not np.isfinite(rgb).all():
+            raise ChromaError("non_finite_color", "Output transform produced non-finite values")
+        if channels != 3:
+            strip[..., :3] = rgb
+
+    process_strips(height, rows, apply_strip)
 
 
 def input_rgb(value: list[float], space: str) -> list[float]:
@@ -338,10 +404,50 @@ def output_metadata(output: str) -> dict[str, Any]:
     }
 
 
+def associate_rgb(pixels: NDArray[np.float32]) -> None:
+    """Associate an owned RGBA buffer in its current color space."""
+    # Channel views avoid broadcasting a strided three-channel view against RGBA.
+    alpha = pixels[..., 3]
+    for channel in range(3):
+        pixels[..., channel] *= alpha
+
+
+def unassociate_rgb(pixels: NDArray[np.float32]) -> None:
+    """Recover straight RGB without dividing by zero or retaining hidden colors."""
+    alpha = pixels[..., 3]
+    covered = alpha > 0
+    hidden = ~covered
+    for channel in range(3):
+        plane = pixels[..., channel]
+        np.divide(plane, alpha, out=plane, where=covered)
+        np.copyto(plane, 0, where=hidden)
+
+
+def quantize_into(
+    pixels: NDArray[np.float32], target: NDArray[np.uint8] | NDArray[np.uint16]
+) -> None:
+    """Clip and round encoded samples to the integer buffer's full range."""
+    # Source pixels may be shared with another consumer. Only the clipped
+    # strips are writable, and ties round to even before the integer cast.
+    scale = np.iinfo(target.dtype).max
+    rows = max(1, 65_536 // pixels.shape[1])
+
+    def quantize_strip(top: int) -> None:
+        block = np.clip(pixels[top : top + rows], 0, 1)
+        block *= scale
+        np.rint(block, out=block)
+        target[top : top + rows] = block
+
+    process_strips(pixels.shape[0], rows, quantize_strip)
+
+
 def render_output(image: NDArray[np.float32], output: str, keep_alpha: bool) -> NDArray[np.float32]:
     """Flatten on black in scene-linear light before display rendering, when alpha is omitted."""
-    pixels = np.array(image, dtype=np.float32, copy=True)
+    pixels = np.array(image, dtype=np.float32, order="C", copy=True)
     if not keep_alpha:
-        pixels[..., :3] *= pixels[..., 3:4]
+        associate_rgb(pixels)
         pixels[..., 3] = 1.0
-    return transform(pixels, output)
+    # This buffer already belongs to the output. A second full-frame copy would
+    # keep another 127 MiB live for a single UHD RGBA float frame.
+    apply_rgb(pixels, processor("ACEScg", output))
+    return pixels

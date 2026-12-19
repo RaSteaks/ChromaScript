@@ -3,6 +3,8 @@
 import base64
 import json
 import subprocess
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import numpy as np
@@ -10,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from chromascript import color
 from chromascript.api import create_app
 from chromascript.color import render_output
 from chromascript.errors import ChromaError
@@ -60,6 +63,26 @@ def test_nonfinite_and_bad_base64_rejected():
     source["frames"] = [base64.b64encode(pixels.tobytes()).decode()]
     with pytest.raises(ChromaError, match="非有限"):
         encode_hdr_preview(HDRPreviewChunk.model_validate(source))
+
+
+def test_rejected_parallel_frame_releases_hdr_payload_without_cyclic_gc(monkeypatch):
+    class Payload(bytearray):
+        """A weak-referenceable HTTP request body."""
+
+    # Cross the 8 MiB strip boundary and reject both strips. A failed Future
+    # must not hold the request body through its exception's caller traceback.
+    header = HDRPreviewHeader(
+        width=1024, height=514, fps={"numerator": 24}, source_color_space="ACEScg", frame_count=1,
+    )
+    payload = Payload(header.frame_bytes)
+    np.frombuffer(payload, dtype="<f4")[3::4] = 1.25
+    reference = weakref.ref(payload)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        monkeypatch.setattr(color, "_color_pool", lambda: (2, pool))
+        with pytest.raises(ChromaError, match="Alpha"):
+            encode_hdr_preview_binary(header, payload)
+    del payload
+    assert reference() is None
 
 
 def test_actual_hdr_fragment_color_and_transient_contract(tmp_path):

@@ -155,6 +155,12 @@ class Renderer:
                 size=512 * 512 * 16 * TILE_BATCH_SIZE,
                 usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC,
             )
+            # Storage cannot be CPU-mapped directly. The renderer lock lets
+            # every pipeline and tile size share one 16 MiB staging buffer.
+            self.readback = self.device.create_buffer(
+                size=self.output.size,
+                usage=wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.MAP_READ,
+            )
         except Exception as exc:
             raise ChromaError("gpu_unavailable", f"GPU initialization failed: {exc}") from exc
 
@@ -268,23 +274,31 @@ class Renderer:
             self.device.queue.write_buffer(
                 self.uniform, 0, memoryview(uniforms)[:len(batch) * UNIFORM_STRIDE]
             )
-            self.device.queue.submit([encoder.finish()])
-            # Read only through the final tile's pixels, including inter-slot gaps.
-            # No OCIO, alpha association or sampling changes enter this transport.
+            # Copy only through the last tile, including the gaps between slots.
+            # Recording the copy here avoids a fresh staging allocation per batch.
             last_width, last_height = batch[-1][2:]
-            memory = self.device.queue.read_buffer(
-                self.output, 0, (len(batch) - 1) * tile_bytes + last_width * last_height * 16
-            )
-            for slot, (x, y, width, height) in enumerate(batch):
-                image[y : y + height, x : x + width] = np.frombuffer(
-                    memory, dtype=np.float32, count=width * height * 4, offset=slot * tile_bytes
-                ).reshape(height, width, 4)
-                if on_tile:
-                    # Keep cancellation/progress callbacks at tile boundaries;
-                    # only this bounded batch may finish before cancellation wins.
-                    on_tile()
+            size = (len(batch) - 1) * tile_bytes + last_width * last_height * 16
+            encoder.copy_buffer_to_buffer(self.output, 0, self.readback, 0, size)
+            self.device.queue.submit([encoder.finish()])
+            self.readback.map_sync(wgpu.MapMode.READ, 0, size)
+            try:
+                # Mapped views expire at unmap. Copy directly into the owned
+                # ACEScg frame and never retain a NumPy view across batches.
+                memory = self.readback.read_mapped(0, size, copy=False)
+                for slot, (x, y, width, height) in enumerate(batch):
+                    image[y : y + height, x : x + width] = np.frombuffer(
+                        memory, dtype=np.float32, count=width * height * 4, offset=slot * tile_bytes
+                    ).reshape(height, width, 4)
+                    if on_tile:
+                        on_tile()
+            finally:
+                # Cancellation at a tile boundary must leave the next draw usable.
+                self.readback.unmap()
         if not np.isfinite(image).all():
             raise ChromaError("non_finite_pixels", "Shader produced NaN or infinity")
-        if np.any((image[..., 3] < 0) | (image[..., 3] > 1)):
+        # Finiteness was checked above, so two extrema cover all pixels
+        # without allocating three full-frame boolean masks.
+        alpha = image[..., 3]
+        if alpha.min() < 0 or alpha.max() > 1:
             raise ChromaError("invalid_alpha", "Shader alpha must be in [0, 1]")
         return image

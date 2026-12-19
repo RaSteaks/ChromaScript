@@ -236,6 +236,8 @@ def run_motion(root: Path, job_id: str) -> None:
                 with closing(iter_sequence_frames(snapshot, work, indices, expected)) as frames:
                     for index, composite in frames:
                         yield index, composite
+                        # Drop the borrowed view before the compositor draws another frame.
+                        del composite
                         if can_yield and index != indices[-1]:
                             pacer.between_frames(store.preview_busy_until)
             else:
@@ -346,14 +348,16 @@ def run_motion(root: Path, job_id: str) -> None:
                     with closing(serial_frames(todo, expected_gpu)) as frames:
                         for index, path in enumerate(paths):
                             if index in missing:
-                                frame, raw = next(frames)
-                                pixels = save_master(frame, raw)
+                                # Avoid retaining the composite alongside the verified
+                                # EXR and display copy when the next frame is requested.
+                                pixels = save_master(*next(frames))
                             else:
                                 pixels = read_image(path)[0]
                             # Feed the actual verified storage pixels, including Half
                             # rounding. Reusing this readback avoids a second EXR decode
                             # without changing the historical master-to-video result.
                             yield render_output(pixels, video_preset.color.output, False)
+                            del pixels
                         # Resume the suspended producer once more to ACK its last raw
                         # file and check process completion before certifying the GPU.
                         next(frames, None)
@@ -369,6 +373,7 @@ def run_motion(root: Path, job_id: str) -> None:
                     with closing(serial_frames(todo, expected_gpu)) as composite_frames:
                         for index, raw in composite_frames:
                             accept_frame(index, raw)
+                            del raw
                     gpu = json.loads((work / "gpu.json").read_text())
                 else:
                     gpu = render_float_frames(spec, work, todo, accept_frame, expected_gpu=expected_gpu, render_scale=output.render_scale, time_plan=time_plan)
@@ -481,12 +486,14 @@ def run_motion(root: Path, job_id: str) -> None:
                             raise ChromaError("disk_space", "导出盘剩余空间不足，已停止仅视频渲染。请释放空间后重新执行。")
                         pixels = decode_float_frame(raw.read_bytes() if isinstance(raw, Path) else raw,
                                                     settings.width, settings.height, output.render_scale, source_space)
+                        del raw
                         if index == 0:
                             write_image(thumbnail, resize_srgb(transform(pixels, "sRGB"), 1280), space="sRGB", depth=8,
                                         disk_reserve_bytes=0)  # No hidden animation reserve.
                         # Flatten alpha in linear ACEScg, then apply exactly one ACES
                         # output transform. Half storage never quantizes this path.
                         yield render_output(pixels, preset.color.output, False)
+                        del pixels
                     gpu.update(json.loads((work / "gpu.json").read_text()))
 
             # Explicit close tears down the browser/transport even if FFmpeg fails

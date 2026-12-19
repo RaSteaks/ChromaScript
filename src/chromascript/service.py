@@ -34,7 +34,7 @@ from .errors import ChromaError
 from .exports import bundle_name
 from .exports import export_directory as resolve_export_directory
 from .gpu import Renderer
-from .images import file_hash, read_image
+from .images import channel_extrema, file_hash, read_image
 from .media_analysis import MediaAnalysisOperations, analysis_configuration
 from .models import (
     Artifact,
@@ -1362,15 +1362,15 @@ class Service(SequenceRenderOperations, ProjectStorageOperations, AuditionOperat
         if not a["mime_type"].startswith("image/"):
             raise ChromaError("image_required", "Select an individual image artifact")
         pixels, metadata = read_image(artifact_path(self.store, a))
-        rgb = pixels[..., :3]
+        # Count one stored channel at a time to avoid RGB-sized temporary masks.
+        rgb = np.moveaxis(pixels[..., :3], -1, 0)
         return {
             "metadata": metadata,
-            "minimum": pixels.min(axis=(0, 1)).tolist(),
-            "maximum": pixels.max(axis=(0, 1)).tolist(),
+            **channel_extrema(pixels),
             "mean": pixels.mean(axis=(0, 1)).tolist(),
-            "negative_rgb_values": int((rgb < 0).sum()),
-            "high_rgb_values": int((rgb > 1).sum()),
-            "non_finite": int((~np.isfinite(pixels)).sum()),
+            "negative_rgb_values": sum(int(np.count_nonzero(plane < 0)) for plane in rgb),
+            "high_rgb_values": sum(int(np.count_nonzero(plane > 1)) for plane in rgb),
+            "non_finite": pixels.size - int(np.count_nonzero(np.isfinite(pixels))),
             "alpha_present": pixels.shape[2] == 4,
         }
 

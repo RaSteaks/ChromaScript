@@ -77,6 +77,33 @@ def test_native_acescg_identity_is_exact():
     np.testing.assert_array_equal(decode_float_frame(source.tobytes(), 1, 1, source="ACEScg"), source)
 
 
+@pytest.mark.parametrize("scale", [1, 2, 4])
+def test_float_blocks_preserve_row_order_coverage_and_sample_precision(scale):
+    # Cross the 8 MiB boundary with a partial last block at every scale.
+    width, height = 513, 1025 // (scale * scale) + 2
+    raw = np.ones((height * scale, width * scale, 4), dtype="<f4")
+    raw[-scale:, :scale] = [-0.5, 2, 4, 1]
+    raw[:scale, -scale:] = [4, -1, 2, 0]
+    raw[:scale, :scale] = 0
+    raw[0, 0] = [-0.125, 2, 0.0625, 0.25]
+    if scale > 1:
+        # Float32 accumulation loses the unit term between the large values.
+        raw[:scale, scale : 2 * scale, 0] = 0
+        raw[scale - 1, scale : scale + 2, 0] = [2**25, 1]
+        raw[scale - 2, scale, 0] = -(2**25)
+    decoded = decode_float_frame(raw.tobytes(), width, height, scale, "ACEScg")
+    np.testing.assert_array_equal(decoded[0, 0], [-0.5, 2, 4, 1])
+    np.testing.assert_array_equal(decoded[-1, 0], [-0.5, 8, 0.25, 0.25 / scale**2])
+    np.testing.assert_array_equal(decoded[-1, -1], [0, 0, 0, 0])
+    np.testing.assert_array_equal(decoded[1:-1], 1)
+    if scale > 1:
+        assert decoded[-1, 1, 0] == 1 / scale**2
+    # Reject out-of-range coverage before averaging could hide the invalid sample.
+    raw[0, 0, 3] = 1.25
+    with pytest.raises(ChromaError, match="Alpha"):
+        decode_float_frame(raw.tobytes(), width, height, scale, "ACEScg")
+
+
 def test_upgrade_preserves_source_revision_and_freezes_color_graph(tmp_path, monkeypatch):
     service = Service(tmp_path)
     pid = service.create_project("linear")["project"]["id"]

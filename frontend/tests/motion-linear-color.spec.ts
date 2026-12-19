@@ -364,6 +364,7 @@ test("linear pipeline UI preserves drafts and supports keyboard and accessibilit
   await page
     .getByLabel("当前作品", { exact: true })
     .selectOption(`motion:${saved.record.id}`);
+  await page.locator("summary").filter({ hasText: "源码设置" }).click();
   const target = page.getByLabel("管线目标空间", { exact: true });
   await target.selectOption("ACES2065-1");
   await page.getByRole("button", { name: "升级色彩管线", exact: true }).click();

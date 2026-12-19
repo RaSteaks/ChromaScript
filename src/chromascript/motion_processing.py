@@ -10,7 +10,7 @@ import numpy as np
 
 from .encoding import check_image_metadata
 from .errors import ChromaError
-from .images import read_image, write_image
+from .images import channel_extrema, read_image, write_image
 from .models import DeliveryPreset, MotionRenderSettings
 from .motion import MotionOutput, MotionSpec
 from .motion_color import decode_float_frame
@@ -66,12 +66,15 @@ def prepare_float_frame(
             raise ChromaError("verification_failed", "EXR 实际存储或像素回读不符。", issues=issues)
         if depth == 16:
             max_error = max(max_error, float(np.max(np.abs(stored - original))))
-        high += int(np.count_nonzero(stored[..., :3] > 1))
-        negative += int(np.count_nonzero(stored[..., :3] < 0))
+        # Count stored components, including Half rounding, with one plane-sized
+        # mask at a time. Alpha is excluded even on transparent pixels.
+        for channel in range(3):
+            plane = stored[..., channel]
+            high += int(np.count_nonzero(plane > 1))
+            negative += int(np.count_nonzero(plane < 0))
     record = {
         **saved, "metadata": metadata,
-        "minimum": decoded.min(axis=(0, 1)).tolist(),
-        "maximum": decoded.max(axis=(0, 1)).tolist(),
+        **channel_extrema(decoded),
         "high_rgb_values": high,
         "negative_rgb_values": negative,
         "round_trip_max_error": max_error, "passed": True,

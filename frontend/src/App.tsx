@@ -51,6 +51,7 @@ import { CodeEditor } from "./LazyCodeEditor";
 import { PreviewTimeline } from "./PreviewTimeline";
 import { PreviewAudio, type PreviewAudioHandle } from "./PreviewAudio";
 import { SoundWorkspace } from "./SoundWorkspace";
+import type { WorkKind } from "./sequence";
 import { SequenceEditor } from "./SequenceEditor";
 import { SequenceDelivery } from "./SequenceDelivery";
 import { WorkflowNav, WORKFLOW, type WorkflowStep } from "./WorkflowNav";
@@ -112,10 +113,10 @@ function jobLabel(job: Job) {
     }[job.kind] || "渲染任务"
   );
 }
+// The frame clock also redraws the rate options. Reuse the same locale rules.
+const numbers = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 });
 const fmt = (value: number) =>
-  Number.isFinite(value)
-    ? new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value)
-    : "—";
+  Number.isFinite(value) ? numbers.format(value) : "—";
 const bytes = (value: number | null) => {
   // A generated download has no stored file size; do not label it as zero bytes.
   if (value === null) return "按需生成";
@@ -690,10 +691,10 @@ export default function App() {
     return () => controller.abort();
   }, [masterId, step, tab, liveEnabled, showMotion]); // Only the visible original-frame view owns inspection.
 
-  function guard(action: () => void) {
+  const guard = useCallback((action: () => void) => {
     if (dirty) setDiscard(() => action);
     else action();
-  }
+  }, [dirty]);
   function settings(): Settings {
     const w = Number(width),
       h = Number(height),
@@ -808,7 +809,7 @@ export default function App() {
       setNameError("");
     }
   }
-  async function createScene(templateId: string | null = null) {
+  const createScene = useCallback((templateId: string | null = null) => {
     if (!projectId) {
       setProjectModal(true);
       return;
@@ -827,7 +828,7 @@ export default function App() {
         return s;
       });
     });
-  }
+  }, [guard, projectId, run]);
   async function saveScene() {
     if (!draft || !saved) return;
     // An unfinished raw channel is unsaved work even though numeric RGB is unchanged.
@@ -1128,6 +1129,7 @@ export default function App() {
   });
 
   const [audioRefresh, setAudioRefresh] = useState(0);
+  const refreshAudio = useCallback(() => setAudioRefresh((n) => n + 1), []);
   const [dragPlan, setDragPlan] = useState<DropPlan | null>(null);
   const [notice, setNotice] = useState<
     (DesktopEvents["desktop:notice"] & { n: number }) | null
@@ -1151,7 +1153,7 @@ export default function App() {
       if (!selected?.length) return;
       const result = await importAudioFiles(projectId, selected, setPending);
       if (result.status) {
-        setAudioRefresh((n) => n + 1);
+        refreshAudio();
         setStatus(result.status);
       }
       setError(result.error);
@@ -1281,7 +1283,7 @@ export default function App() {
     if (hasDrafts) setDiscard(() => action);
     else action();
   }
-  function selectWork(value: string) {
+  const selectWork = useCallback((value: string) => {
     const [kind, id] = value.split(":");
     if (sharedBusy) return;
     if (kind === "motion") motionEditor.current?.open(id);
@@ -1294,11 +1296,24 @@ export default function App() {
       if (id === sceneId) select();
       else guard(select);
     }
-  }
+  }, [guard, sceneId, sharedBusy]);
   function createWork(engine: AuthoringEngine, template?: string) {
-    if (engine === "wgsl") void createScene(template);
+    if (engine === "wgsl") createScene(template);
     else motionEditor.current?.create(engine, template);
   }
+  // Keep the retained editors independent of WGSL playback ticks. A change
+  // to the active project, busy state or discard guard still updates actions.
+  const sequenceActions = useMemo(
+    () => ({
+      onFeedbackSent: () => setQueueRefresh((value) => value + 1),
+      onShortcuts: () => setShortcuts(true),
+      onOpenWork: (kind: WorkKind, id: string) =>
+        selectWork(`${kind === "scene" ? "wgsl" : "motion"}:${id}`),
+      onCreateWork: () => createScene(),
+      onDeliver: () => navigate("delivery"),
+    }),
+    [createScene, navigate, selectWork],
+  );
 
   return (
     <div
@@ -1501,18 +1516,12 @@ export default function App() {
                 scenes={scenes}
                 active={tab === "workspace" && step === "edit"}
                 feedback={feedback?.items}
-                onFeedbackSent={() => setQueueRefresh((value) => value + 1)}
                 feedbackTarget={
                   feedbackTarget?.project === projectId ? feedbackTarget : null
                 }
                 onClipNames={setClipNames}
-                onShortcuts={() => setShortcuts(true)}
                 onDirty={setSequenceDirty}
-                onOpenWork={(kind, id) =>
-                  selectWork(`${kind === "scene" ? "wgsl" : "motion"}:${id}`)
-                }
-                onCreateWork={() => createWork("wgsl")}
-                onDeliver={() => navigate("delivery")}
+                {...sequenceActions}
               />
             </div>
           ) : (
@@ -1569,7 +1578,7 @@ export default function App() {
             {projectId ? (
               <SoundWorkspace
                 audioRefresh={audioRefresh}
-                onAudioImported={() => setAudioRefresh((n) => n + 1)}
+                onAudioImported={refreshAudio}
                 key={projectId}
                 projectId={projectId}
                 active={tab === "workspace" && step === "sound"}

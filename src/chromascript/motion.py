@@ -19,6 +19,7 @@ from .encoding import available_encoders
 from .errors import ChromaError
 from .exports import DESTINATION_LAYOUT, bundle_name, volume_identity
 from .exports import export_directory as resolve_export_directory
+from .images import channel_extrema
 from .models import ColorPipeline, DeliveryPreset, Job, Model, MotionRate, MotionRenderSettings
 from .motion_assets import MAX_ASSET_BYTES, describe_gltf, import_gltf, validate_assets
 from .motion_color import (
@@ -995,8 +996,7 @@ class MotionOperations:
                     source_color_space=spec.source_color_space,
                     transient=True,
                     color_space="ACEScg",
-                    minimum=pixels.min(axis=(0, 1)).tolist(),
-                    maximum=pixels.max(axis=(0, 1)).tolist(),
+                    **channel_extrema(pixels),
                     high_rgb_values=int((pixels[..., :3] > 1).sum()),
                     images=[
                         {

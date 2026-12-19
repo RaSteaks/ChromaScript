@@ -12,7 +12,7 @@ from numpy.typing import NDArray
 from PIL import Image, PngImagePlugin
 from pydantic import Field
 
-from .color import SDR_VIEW, transform
+from .color import SDR_VIEW, quantize_into, transform
 from .models import Model, MotionRate, MotionRenderSettings, Rational, RenderSettings, SceneSpec
 
 PREVIEW_MAX_DIMENSION = 1280
@@ -94,12 +94,10 @@ class PreviewPacer:
 def preview_png(image: NDArray[np.float32]) -> bytes:
     """Encode only a display copy; alpha bypasses OCIO and stays unassociated."""
     display = transform(image, "sRGB")
-    # Quantize only the owned display buffer. Keep the original float frame
-    # intact for sampling, without another pair of frame-sized temporaries.
-    np.clip(display, 0, 1, out=display)
-    np.multiply(display, 255, out=display)
-    np.rint(display, out=display)
-    pixels = display.astype(np.uint8)
+    # Quantize only the display copy. Release it before the PNG encoder starts.
+    pixels = np.empty(display.shape, dtype=np.uint8)
+    quantize_into(display, pixels)
+    del display
     metadata = PngImagePlugin.PngInfo()
     metadata.add(b"sRGB", b"\x00")
     stream = BytesIO()

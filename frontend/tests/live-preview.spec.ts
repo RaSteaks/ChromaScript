@@ -1,7 +1,21 @@
-import { test, expect, type Page } from "./thumbnail-fixture";
+import { test, expect, type Locator, type Page } from "./thumbnail-fixture";
 import AxeBuilder from "@axe-core/playwright";
 import type { SceneReply } from "../src/types";
 import { openPreview } from "./workspace-navigation";
+
+// A new blob URL can represent the same PNG. Compare the actual image bytes
+// across redraws, including the JSON fallback used by older services.
+async function displayedPNG(image: Locator) {
+  return image.evaluate(async (img: HTMLImageElement) => {
+    const blob = await (await fetch(img.src)).blob();
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(blob);
+    });
+  });
+}
 
 // Use the real 720p native renderer with a small, time-varying shader. Intercept only
 // timing/failures when a test needs deterministic concurrency or recovery evidence.
@@ -58,7 +72,7 @@ test("live draft changes update immediately without saving or creating jobs", as
   expect(
     await image.evaluate((img: HTMLImageElement) => img.naturalHeight),
   ).toBe(720);
-  const original = await image.getAttribute("src");
+  const original = await displayedPNG(image);
   const response = page.waitForResponse(
     (r) =>
       r.url().endsWith("/render_live_preview") &&
@@ -66,12 +80,12 @@ test("live draft changes update immediately without saving or creating jobs", as
       r.ok(),
   );
   await page.getByLabel("亮度", { exact: true }).fill("0.8");
-  const preview = await (await response).json();
-  await expect(image).toHaveAttribute(
-    "src",
-    "data:image/png;base64," + preview.images[0].data,
-  );
-  expect(await image.getAttribute("src")).not.toBe(original);
+  const preview = await response;
+  expect(preview.headers()["content-type"]).toBe("image/png");
+  const updated =
+    "data:image/png;base64," + (await preview.body()).toString("base64");
+  await expect.poll(() => displayedPNG(image)).toBe(updated);
+  expect(updated).not.toBe(original);
   await expect(page.getByText("未保存", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("button", { name: "渲染当前帧", exact: true }),
@@ -118,7 +132,8 @@ test("fixed ACEScg generation and sRGB preview remain independent of delivery", 
   page,
 }) => {
   const { image } = await scene(page);
-  const original = await image.getAttribute("src");
+  const originalSrc = await image.getAttribute("src");
+  const original = await displayedPNG(image);
   // Technical guidance stays accessible by keyboard, but is collapsed by default.
   const workflow = page.locator('details[aria-label="色彩工作流程"]');
   await expect(workflow).not.toHaveAttribute("open");
@@ -140,12 +155,22 @@ test("fixed ACEScg generation and sRGB preview remain independent of delivery", 
     target.getByLabel("传递函数 / Gamma", { exact: true }),
   ).toHaveValue("st2084");
   await expect(workflow).toContainText("sRGB · ACES 2.0 显示变换");
+  // The previous blob and its ready status survive navigation until the
+  // debounced redraw starts. Observe the new response and its decoded image.
+  const redraw = page.waitForResponse("**/api/operations/render_live_preview");
   await page
     .getByRole("button", { name: "代码", exact: true })
     .click();
-  // Re-rendering after an HDR delivery edit must preserve the same sRGB bytes.
+  const preview = await redraw;
+  expect(preview.ok()).toBe(true);
+  expect(preview.headers()["content-type"]).toBe("image/png");
+  const updated =
+    "data:image/png;base64," + (await preview.body()).toString("base64");
+  expect(updated).toBe(original);
+  await expect(image).not.toHaveAttribute("src", originalSrc!);
+  await image.evaluate((img: HTMLImageElement) => img.decode());
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible();
-  await expect(image).toHaveAttribute("src", original!);
+  expect(await displayedPNG(image)).toBe(updated);
   await page.setViewportSize({ width: 390, height: 844 });
   await workflow.scrollIntoViewIfNeeded();
   await expect(workflow).toBeVisible();
@@ -196,12 +221,19 @@ test("canvas specifications are edited in preview and shared with delivery", asy
     );
   });
   await page.getByLabel("当前帧", { exact: true }).fill("24");
-  const preview = await (await response).json();
-  expect(preview.samples).toBe(1);
-  await expect(image).toHaveAttribute(
-    "src",
-    "data:image/png;base64," + preview.images[0].data,
+  const binary = await response;
+  expect(binary.headers()["content-type"]).toBe("image/png");
+  // The JSON operation also reports the sample count. Both transports must
+  // return the same bytes for this exact frame, regardless of delivery sampling.
+  const preview = await call<{ samples: number; images: { data: string }[] }>(
+    "render_live_preview",
+    binary.request().postDataJSON(),
   );
+  expect(preview.samples).toBe(1);
+  expect((await binary.body()).toString("base64")).toBe(preview.images[0].data);
+  await expect
+    .poll(() => displayedPNG(image))
+    .toBe("data:image/png;base64," + preview.images[0].data);
   await expect(
     page.getByLabel("实时预览播放位置", { exact: true }),
   ).toHaveAttribute("max", "47");
@@ -280,15 +312,19 @@ test("draft preview coalesces edits and ignores delayed stale replies", async ({
   });
   const values: number[] = [];
   let obsolete = "";
+  let latest = "";
   await page.route("**/api/operations/render_live_preview", async (route) => {
     const value = route.request().postDataJSON().request.spec.values.exposure;
     values.push(value);
     const response = await route.fetch();
+    const png =
+      "data:image/png;base64," + (await response.body()).toString("base64");
     if (value === 0.3) {
-      obsolete =
-        "data:image/png;base64," + (await response.json()).images[0].data;
+      obsolete = png;
       entered();
       await gate;
+    } else {
+      latest = png;
     }
     await route.fulfill({ response });
   });
@@ -303,7 +339,8 @@ test("draft preview coalesces edits and ignores delayed stale replies", async ({
   release();
   await expect.poll(() => values).toEqual([0.3, 0.9]);
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible();
-  expect(await image.getAttribute("src")).not.toBe(obsolete);
+  expect(latest).not.toBe(obsolete);
+  await expect.poll(() => displayedPNG(image)).toBe(latest);
   await expect(input).toHaveValue("0.9");
 });
 
@@ -312,6 +349,7 @@ test("compile and network failures retain the last frame and recover without los
 }) => {
   const { created, image } = await scene(page);
   const original = await image.getAttribute("src");
+  const originalBytes = await displayedPNG(image);
   const editor = page.getByLabel("WGSL 场景代码");
   const broken = created.scene.code.replace(
     "ctx.params.exposure",
@@ -331,6 +369,8 @@ test("compile and network failures retain the last frame and recover without los
   await editor.fill(created.scene.code);
   await expect(page.getByRole("alert")).not.toBeVisible();
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible();
+  await expect.poll(() => displayedPNG(image)).toBe(originalBytes);
+  const recovered = await image.getAttribute("src");
   await page.route("**/api/operations/render_live_preview", (route) =>
     route.fulfill({
       status: 503,
@@ -339,13 +379,13 @@ test("compile and network failures retain the last frame and recover without los
   );
   await page.getByLabel("亮度", { exact: true }).fill("0.6");
   await expect(page.getByRole("alert")).toContainText("预览服务暂时不可用");
-  await expect(image).toHaveAttribute("src", original!);
+  await expect(image).toHaveAttribute("src", recovered!);
   await page.unroute("**/api/operations/render_live_preview");
   await page.getByRole("button", { name: "重试实时预览", exact: true }).click();
   await expect(page.getByRole("alert")).not.toBeVisible();
   await expect(page.getByText("实时预览已更新", { exact: true })).toBeVisible();
   await expect(page.getByLabel("亮度", { exact: true })).toHaveValue("0.6");
-  expect(await image.getAttribute("src")).not.toBe(original);
+  await expect.poll(() => displayedPNG(image)).not.toBe(originalBytes);
 });
 
 test("slow live playback completes frames with no backlog and stops outside the preview", async ({

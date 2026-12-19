@@ -1,6 +1,7 @@
 """Actual bitstreams and legal/full range ramps verify the encoding contract."""
 
 import subprocess
+import weakref
 from copy import deepcopy
 from pathlib import Path
 
@@ -22,6 +23,26 @@ def tagged_presets():
             result[key] = preset.model_copy(update={"color": ColorPipeline(
                 output="Rec.709-Gamma2.2" if preset.container == "mxf" else "sRGB")})
     return result
+
+
+@pytest.mark.integration
+def test_encoder_releases_float_frame_before_requesting_next(tmp_path):
+    preset = tagged_presets()["h264-srgb-preview"]
+    settings = RenderSettings(width=640, height=360, frames=2)
+
+    def frames():
+        for level in (0.25, 0.75):
+            pixels = np.full((360, 640, 4), level, dtype=np.float32)
+            pixels[..., 3] = 1
+            pixels.setflags(write=False)
+            previous = weakref.ref(pixels)
+            yield pixels
+            # Only the encoder's integer transport may survive the handoff.
+            del pixels
+            assert previous() is None
+
+    info = encode(preset, settings, tmp_path / "frames.mp4", frames(), lambda _: None)
+    assert check_probe(info, preset, settings)["passed"]
 
 
 @pytest.mark.integration

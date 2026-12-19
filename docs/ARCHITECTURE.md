@@ -8,6 +8,8 @@ The Tauri 2 supervisor manages the local daemon and editor WebView. A background
 
 The desktop editor shares session discovery between concurrent readers. When the session advertises `compact_reads`, it can request `get_capabilities(compact=true)`, omit audio from project library requests and fetch current engine and frame counts with `list_motion_scenes(include_metadata=true)`. The operation catalogue and encoder probes load on demand. HTTP handlers pass the registry's validated models directly into the shared execution path, retaining omitted fields and the same workspace lease.
 
+The sequence and sound editors stay mounted across page changes so their drafts survive. Stable catalog and action references let them skip unrelated WGSL playback updates while project, revision and draft changes still propagate. Only the work table builds the sorted inventory. The code picker keeps its existing selection and pagination.
+
 ## Rendering and color
 
 A worker owns one native wgpu device. It compiles a generated uniform/context wrapper around user WGSL, dispatches bounded tiles and checks every sample. Sampling reduces coverage-weighted linear radiance with balanced pairwise means, unassociates output, and writes the original float cache atomically. Normal float32 values are halved through exponent bits to prevent fast-math reassociation into an overflowing sum; ordinary underflow limitations remain.
@@ -18,7 +20,13 @@ The Three float bridge fixes opaque custom-shader coverage at one in the compile
 
 `render_live_preview` accepts a complete unsaved draft and renders one transient frame through the daemon's reusable device. The single-sample raster fits 1280 × 720 or 720 × 1280 while shader coordinates retain the logical canvas and rational frame time. Playback and scrubbing can reduce the raster to 75% or 50% on each axis. Releasing the pointer requests the current frame at standard preview quality. The editor prefers a binary, straight-alpha 8-bit sRGB PNG. The original float frame stays separate from this display copy.
 
-The 16-entry GPU pipeline cache also owns tile bindings. The CPU processes supersampled rows in complete sample groups, composites in associated linear light and sends only RGB through OCIO. The encoder reuses its input buffer. EXR readback still compares every pixel against the requested storage precision. Cached FFmpeg format descriptions are tied to the executable and never certify a particular output.
+The 16-entry GPU pipeline cache also owns tile bindings. One 16 MiB readback buffer serves all batches on the device. Only the current batch's byte range is mapped. Tiles are copied directly into the owned float frame before unmapping, including cleanup when a progress callback cancels rendering.
+
+Float decoding, linear compositing, OCIO and integer conversion share a process-local thread pool. A single strip runs inline. The pool size is capped at 12 threads or one fewer than the logical CPU count, whichever is smaller. Spawned motion producers each use a quarter of that budget. Budgets below two threads fall back to serial execution.
+
+Workers receive access to the frame only after all strip submissions succeed. If submission fails, even tasks already queued without a returned Future exit without touching the frame. Accepted batches finish all reads and writes before propagating the first error in image order. The caller removes each Future from the pending results before reading it, breaking the reference cycle between a failed Future and its traceback.
+
+The motion decoder accumulates spatial samples in float64 in row-major order within each output pixel. The compositor processes tracks in order in associated linear light. OCIO receives only packed RGB, and integer conversion rounds ties to even. The encoder reuses its input buffer. EXR readback still compares every pixel against the requested storage precision and reports range statistics from the decoded samples. Cached FFmpeg format descriptions are tied to the executable and never certify a particular output.
 
 ## Durability
 

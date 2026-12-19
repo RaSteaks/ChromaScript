@@ -13,6 +13,7 @@ from chromascript.errors import ChromaError
 from chromascript.exports import motion_bundle
 from chromascript.images import read_image
 from chromascript.motion import MotionOutput, MotionSpec
+from chromascript.motion_processing import prepare_float_frame
 from chromascript.service import Service
 
 SOURCE = '''import * as THREE from "three";
@@ -63,6 +64,26 @@ def float_transport(monkeypatch):
 
     monkeypatch.setattr(motion_worker, "iter_float_frames", frames)
     return calls, closed
+
+
+@pytest.mark.parametrize("depth", [16, 32])
+def test_master_statistics_cover_all_rows_after_storage_rounding(tmp_path, depth):
+    spec = MotionSpec(code="source", source_color_space="ACEScg", width=19, height=259, frames=1)
+    raw = np.full((259, 19, 4), [0.25, 0.5, 0.75, 1], dtype="<f4")
+    raw[-1, 0] = [-0.5, 0.5, 0.25, 0.5]
+    raw[130, 8] = [2, 4, -2, 1]
+    # Both threshold crossings in the final decoded row disappear in Half.
+    raw[0, -1] = [1.0001, -1e-9, 0.5, 1]
+    result = prepare_float_frame(
+        0, memoryview(raw).cast("B"), spec, MotionOutput(master_bit_depth=depth, render_scale=1),
+        "test", tmp_path / "master.exr",
+    )
+    minimum_green = 0 if depth == 16 else float(np.float32(-1e-9))
+    assert result.record["minimum"] == [-1, minimum_green, -2, 0.5]
+    assert result.record["maximum"] == [2, 4, 0.75, 1]
+    assert result.record["negative_rgb_values"] == (2 if depth == 16 else 3)
+    assert result.record["high_rgb_values"] == (2 if depth == 16 else 3)
+    np.testing.assert_array_equal(result.pixels[0, 0], [-1, 1, 0.5, 0.5])
 
 
 @pytest.mark.parametrize("depth", [16, 32])

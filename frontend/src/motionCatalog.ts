@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { call, supportsCompactReads } from "./api";
 import type { MotionSpec, SceneRecord } from "./types";
 
@@ -103,8 +103,12 @@ export function useMotionCatalog(
     });
     return () => controller.abort();
   }, [project, epoch, revision]);
-  const refresh = () => setEpoch((n) => n + 1);
-  return state.project === project
-    ? { ...state, refresh }
-    : { items: [], loading: true, error: "", refresh };
+  // Both the media pool and work picker read this object. Keep its identity
+  // until a project switch or a real catalog update invalidates the inventory.
+  return useMemo(() => {
+    const refresh = () => setEpoch((n) => n + 1);
+    return state.project === project
+      ? { ...state, refresh }
+      : { items: [], loading: true, error: "", refresh };
+  }, [project, state]);
 }

@@ -1,11 +1,15 @@
 """GPU output is checked against independent values and storage round trips."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import numpy as np
+import PyOpenColorIO as ocio
 import pytest
 
-from chromascript.color import input_rgb, transform
+from chromascript import color
+from chromascript.color import input_rgb, processor, render_output, transform
 from chromascript.errors import ChromaError
 from chromascript.gpu import Renderer
 from chromascript.images import read_image, resize_srgb, write_image
@@ -142,16 +146,20 @@ def test_batched_readback_keeps_edge_tiles_and_frame_uniforms(renderer, monkeypa
         fps=Rational(numerator=24000, denominator=1001),
     )
     reads = []
-    read_buffer = renderer.device.queue.read_buffer
+    read_mapped = renderer.readback.read_mapped
 
-    def read(*args):
-        reads.append(args[2])
-        return read_buffer(*args)
+    def read(offset, size, *, copy):
+        assert offset == 0 and not copy
+        reads.append(size)
+        return read_mapped(offset, size, copy=copy)
 
-    monkeypatch.setattr(renderer.device.queue, "read_buffer", read)
+    # Observe the same staging buffer across all batches and both frames.
+    monkeypatch.setattr(renderer.readback, "read_mapped", read)
     completed = []
+    frames = []
     for frame in [12, 24]:
         actual = renderer.render(scene, settings, frame, lambda: completed.append(True))
+        frames.append(actual)
         y, x = np.mgrid[:settings.height, :settings.width]
         expected = np.stack([
             x + 0.5, -(y + 0.5), np.full_like(x, frame * 1001 / 24000, dtype=float),
@@ -160,6 +168,9 @@ def test_batched_readback_keeps_edge_tiles_and_frame_uniforms(renderer, monkeypa
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
     assert len(reads) == 6  # Three synchronization points per nine-tile frame.
     assert max(reads) <= 4 * 128 * 128 * 16
+    assert reads[2] == reads[5] == 3 * 11 * 16  # The final partial tile only.
+    assert not np.shares_memory(*frames)
+    assert frames[0][-1, -1, 2] == pytest.approx(12 * 1001 / 24000)
     assert len(completed) == 18
 
 
@@ -205,10 +216,41 @@ def test_aces_input_and_output_alpha():
         assert np.all(result[0, 1, :3] > result[0, 0, :3])
 
 
+@pytest.mark.parametrize("channels,output", [(3, "sRGB"), (4, "PQ"), (4, "HLG"), (4, "ACEScct")])
+def test_odd_strips_match_one_native_ocio_image(channels, output):
+    # A reversed view exercises both input ownership and an uneven final strip.
+    pixels = np.random.default_rng(48).uniform(-0.25, 8, (267, 259, channels)).astype(np.float32)
+    if channels == 4:
+        pixels[..., 3] = np.linspace(0, 1, pixels.shape[0], dtype=np.float32)[:, None]
+    source = pixels[::-1]
+    source.setflags(write=False)
+    expected = source.copy()
+    rgb = source[..., :3].copy()
+    cpu = processor("ACEScg", output)
+    cpu.apply(ocio.PackedImageDesc(rgb, 259, 267, 3))
+    expected[..., :3] = rgb
+    result = transform(source, output)
+    np.testing.assert_array_equal(result, expected)
+    assert not np.shares_memory(result, source)
+
+
+def test_color_rejects_nonfinite_input_and_output_in_last_row():
+    source = np.ones((257, 259, 4), dtype=np.float32)
+    source[-1, -1, 3] = np.nan
+    # Identity transforms must still check the entire input, including alpha.
+    with pytest.raises(ChromaError, match="received NaN"):
+        transform(source, "ACEScg")
+    maximum = np.finfo(np.float32).max
+    source[-1, -1] = [maximum, -maximum, maximum, 1]
+    with pytest.raises(ChromaError, match="produced non-finite"):
+        transform(source, "ACES2065-1")
+
+
 @pytest.mark.parametrize("depth", [16, 32])
 def test_exr_precision_and_chromaticities(tmp_path: Path, depth):
     values = np.random.default_rng(1).uniform(-0.25, 32, (16, 32, 4)).astype(np.float32)
     values[..., 3] = 0.5
+    values.setflags(write=False)
     path = tmp_path / f"master-{depth}.exr"
     write_image(path, values, depth=depth)
     actual, meta = read_image(path)
@@ -230,6 +272,55 @@ def test_half_overflow_and_integer_quantization(tmp_path: Path):
     write_image(p, values, space="sRGB", depth=16)
     a, _ = read_image(p)
     np.testing.assert_allclose(a, values, atol=1 / 65535, rtol=0)
+
+
+@pytest.mark.parametrize("rejected", [1, 2])
+def test_failed_submission_leaves_no_strip_access_after_return(monkeypatch, rejected):
+    pixels = np.zeros((256, 512, 4), dtype=np.float32)
+    target = np.full(pixels.shape, 127, dtype=np.uint8)
+    release = Event()
+    queued = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        monkeypatch.setattr(color, "_color_pool", lambda: (2, pool))
+        submit = pool.submit
+
+        def queue_then_fail(operation, top):
+            def delayed():
+                assert release.wait(timeout=5)
+                operation(top)
+
+            # Python can enqueue a task and then fail starting a worker,
+            # leaving the caller without the Future for that last task.
+            job = submit(delayed)
+            queued.append(job)
+            if len(queued) == rejected:
+                raise RuntimeError("thread start failed")
+            return job
+
+        monkeypatch.setattr(pool, "submit", queue_then_fail)
+        try:
+            with pytest.raises(RuntimeError, match="thread start failed"):
+                color.quantize_into(pixels, target)
+            pixels.fill(1)  # The producer is now free to reuse its frame.
+        finally:
+            release.set()
+        for job in queued:
+            job.result(timeout=5)
+    np.testing.assert_array_equal(target, 127)
+
+
+@pytest.mark.parametrize("depth,maximum", [(8, 255), (16, 65535)])
+def test_integer_strips_clip_and_round_ties_even_without_touching_source(tmp_path, depth, maximum):
+    source = np.full((267, 259, 4), [-0.25, 0.5, 2, 1], dtype=np.float32)
+    source[-1, -1] = np.array([0.5, 1.5, 2.5, 3.5], np.float32) / maximum
+    source.setflags(write=False)
+    path = tmp_path / "display.png"
+    write_image(path, source, space="sRGB", depth=depth)
+    decoded, _ = read_image(path)
+    codes = np.rint(decoded * maximum)
+    reference = [0, (maximum + 1) // 2, maximum, maximum]
+    np.testing.assert_array_equal(codes[:-1], np.broadcast_to(reference, codes[:-1].shape))
+    np.testing.assert_array_equal(codes[-1, -1], [0, 2, 2, 4])
 
 
 def test_premultiplied_storage_roundtrip(tmp_path: Path):
@@ -254,12 +345,12 @@ def test_straight_integer_alpha_is_not_implicitly_associated(tmp_path, extension
 
 
 def test_nonalpha_output_composites_before_display_transform():
-    from chromascript.color import render_output
-
     values = np.array([[[2.0, 1.0, 0.5, 0.25]]], dtype=np.float32)
+    values.setflags(write=False)
     expected = transform(np.array([[[0.5, 0.25, 0.125, 1.0]]], dtype=np.float32), "sRGB")
     actual = render_output(values, "sRGB", False)
     np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-6)
+    np.testing.assert_array_equal(values[0, 0], [2.0, 1.0, 0.5, 0.25])
 
 
 @pytest.mark.gpu

@@ -3,6 +3,7 @@ import { menuOwnsKey } from "./commandKeys";
 import { useCommand } from "./commands";
 import type { MotionCatalog } from "./motionCatalog";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -167,7 +168,7 @@ async function summarize(kind: WorkKind, id: string): Promise<WorkSummary> {
  * multi-track timeline below. Sequence and audio drafts are saved explicitly
  * with revision checks; conflicts keep the draft (UX-CONTRACT).
  */
-export function SequenceEditor({
+export const SequenceEditor = memo(function SequenceEditor({
   projectId,
   audioRefresh = 0,
   scenes,
@@ -1657,4 +1658,4 @@ export function SequenceEditor({
       />
     </div>
   );
-}
+});

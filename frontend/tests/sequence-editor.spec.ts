@@ -600,7 +600,11 @@ test("ladder persists and page shortcuts leave editable controls alone", async (
     tabs.getByRole("button", { name: "代码", exact: true }),
   ).toHaveAttribute("aria-current", "page");
   const selector = page.getByLabel("当前作品", { exact: true });
+  // After reload the page can switch before the project finishes loading.
+  // WebKit silently ignores focus() on a disabled native select.
+  await expect(selector).toBeEnabled();
   await selector.focus();
+  await expect(selector).toBeFocused();
   await page.keyboard.press("Shift+Digit5");
   await expect(selector).toBeFocused();
   await expect(page.locator(".preview-stage")).toHaveCSS(
@@ -872,6 +876,40 @@ test("work table sorts names and dates, duplicates independently and opens a key
   await expect(page.getByLabel("当前作品", { exact: true })).toHaveValue(
     "wgsl:" + wgsl.record.id,
   );
+});
+
+test("the retained media pool respects the latest draft after sorting the work table", async ({
+  page,
+}) => {
+  const { call, project, wgsl } = await setup(page);
+  for (const name of ["镜头 2", "镜头 10"]) {
+    await call("create_scene", {
+      project_id: project.id,
+      spec: { ...wgsl.scene, name },
+    });
+  }
+  await page.getByRole("button", { name: "作品", exact: true }).click();
+  await page.getByRole("button", { name: "刷新作品列表" }).click();
+  const table = page.getByRole("table", { name: "作品列表" });
+  await expect(table.locator("tbody tr")).toHaveCount(4);
+  await table.getByRole("button", { name: "名称", exact: true }).click();
+  await expect(table.getByRole("button", { name: /^镜头 / })).toHaveText([
+    "镜头 2",
+    "镜头 10",
+  ]);
+  await table.getByRole("button", { name: "镜头 2", exact: true }).click();
+  const editor = page.getByLabel("WGSL 场景代码");
+  const draft = wgsl.scene.code + "\n// retained while editing the sequence";
+  await editor.fill(draft);
+  await expect(page.getByRole("button", { name: "保存作品" })).toBeEnabled();
+  // The pool was mounted before the draft existed. Its double-click must
+  // use the current guard even if no catalog entries have changed since.
+  await page.getByRole("button", { name: "剪辑", exact: true }).click();
+  await pool(page).getByRole("option", { name: /镜头 10/ }).dblclick();
+  await expect(page.getByRole("dialog", { name: "保留未保存修改" })).toBeVisible();
+  await page.getByRole("button", { name: "继续编辑", exact: true }).click();
+  await page.getByRole("button", { name: "代码", exact: true }).click();
+  await expect(editor).toHaveText(draft, { useInnerText: true });
 });
 
 test("agent queue selects the feedback clip and seeks its attached sequence frame", async ({

@@ -16,7 +16,7 @@ from typing import Any, BinaryIO, Callable, Iterable, Iterator, NamedTuple
 import numpy as np
 from numpy.typing import NDArray
 
-from .color import output_metadata, tags, video_tag_issue
+from .color import output_metadata, quantize_into, tags, video_tag_issue
 from .errors import ChromaError
 from .models import OUTPUT_ENCODINGS, DeliveryPreset, RenderSettings
 from .tools import require_tool, tool_path
@@ -472,6 +472,7 @@ def encode(
                         raise ChromaError("encoder_input", "GPU 视频格式与冻结编码配置不符。")
                     frame.validate(settings.width, settings.height, preset.color.output)
                     process.stdin.write(frame.data)
+                    del frame
                     count += 1
                     progress(count)
                     continue
@@ -480,7 +481,8 @@ def encode(
                 if (
                     frame.shape != (settings.height, settings.width, 4)
                     or not np.isfinite(frame).all()
-                    or np.any((frame[..., 3] < 0) | (frame[..., 3] > 1))
+                    or frame[..., 3].min() < 0
+                    or frame[..., 3].max() > 1
                 ):
                     raise ChromaError("encoder_input", "Invalid frame delivered to encoder")
                 if preset.color.output == "ACEScct" and (
@@ -510,13 +512,10 @@ def encode(
                     for plane, channel in enumerate(planes):
                         transport[plane] = frame[..., channel]
                 else:
-                    # Preserve clip -> scale -> round-to-even before converting
-                    # to uint16. Bound float scratch to a strip of display rows.
-                    for y in range(0, settings.height, 128):
-                        block = np.clip(frame[y:y + 128], 0, 1)
-                        block *= 65535
-                        np.rint(block, out=block)
-                        transport[y:y + 128] = block
+                    quantize_into(frame, transport)
+                # The transport owns the converted samples now. A for-loop
+                # otherwise keeps this float frame alive while requesting the next.
+                del frame
                 process.stdin.write(memoryview(transport).cast("B"))
                 count += 1
                 progress(count)

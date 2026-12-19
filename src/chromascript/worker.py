@@ -17,7 +17,7 @@ import psutil
 
 from .artifacts import register_delivery_archive
 from .audio import mix_audio
-from .color import color_config_digest, output_metadata, render_output, transform
+from .color import associate_rgb, color_config_digest, output_metadata, render_output, transform
 from .encoding import check_image_metadata, check_probe, encode
 from .environment import runtime_identity
 from .errors import ChromaError
@@ -345,7 +345,7 @@ def run(root: Path, job_id: str) -> None:
                         value = render_output(pixels, preset.color.output, preset.alpha)
                         del pixels
                         if preset.alpha_mode == "premultiplied":
-                            value[..., :3] *= value[..., 3:4]
+                            associate_rgb(value)
                         yield value
                         del value
 

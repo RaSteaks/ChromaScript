@@ -23,6 +23,7 @@ from chromascript.operations import execute
 from chromascript.project_storage import migrate
 from chromascript.sequence import SequenceTimeline
 from chromascript.sequence_color import graphics_white, screenshot_to_aces, sdr_mapping
+from chromascript.sequence_render import _composite_over
 from chromascript.service import Service
 from chromascript.subtitles import ProjectSubtitles
 from chromascript.worker import run
@@ -168,6 +169,22 @@ def test_measured_graphics_white_and_alpha(output):
     np.testing.assert_array_equal(aces[..., 3], rgba[..., 3])
     sdr = transform(screenshot_to_aces(rgba, sdr_mapping("srgb")), "sRGB")
     np.testing.assert_allclose(sdr, rgba, atol=1 / 255)
+
+
+def test_composite_keeps_bottom_up_rows_and_associated_coverage_across_strips():
+    # Destination RGB is already associated. Source row zero maps to the last
+    # destination row, and hidden RGB in the opposite row must not contribute.
+    background = [0.125, -0.25, 1, 0.5]
+    composite = np.full((513, 513, 4), background, dtype=np.float32)
+    source = np.full_like(composite, [2, 1, -0.5, 0.25])
+    source[0] = [0.5, -1, 2, 1]
+    source[-1] = [16, 16, 16, 0]
+    source.setflags(write=False)
+    _composite_over(composite, source)
+    np.testing.assert_array_equal(composite[0], np.broadcast_to(background, composite[0].shape))
+    np.testing.assert_array_equal(composite[-1], source[0])
+    mixed = [0.59375, 0.0625, 0.625, 0.625]
+    np.testing.assert_array_equal(composite[1:-1], np.broadcast_to(mixed, composite[1:-1].shape))
 
 
 def clip(saved, kind, start, duration, source):
